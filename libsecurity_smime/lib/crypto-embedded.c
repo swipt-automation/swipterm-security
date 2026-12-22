@@ -1,3 +1,6 @@
+#include "cmslocal.h"
+#include "cryptohi.h"
+#if 0
 /*
  * Copyright (c) 2008-2011,2013,2015 Apple Inc. All Rights Reserved.
  *
@@ -491,15 +494,16 @@ SecCertificateRef CERT_DupCertificate(SecCertificateRef cert)
     return cert;
 }
 
+#endif
 SECStatus WRAP_PubWrapSymKey(SecPublicKeyRef publickey, SecSymmetricKeyRef bulkkey, SecAsn1Item* encKey)
 {
-    if (CFDataGetLength(bulkkey) < 0) {
+    if (CFDataGetLength((CFDataRef)bulkkey) < 0) {
         return SECFailure;
     }
     return SecKeyEncrypt(publickey,
                          kSecPaddingPKCS1,
-                         CFDataGetBytePtr(bulkkey),
-                         (size_t)CFDataGetLength(bulkkey),
+                         CFDataGetBytePtr((CFDataRef)bulkkey),
+                         (size_t)CFDataGetLength((CFDataRef)bulkkey),
                          encKey->Data,
                          &encKey->Length);
 }
@@ -517,15 +521,18 @@ SecSymmetricKeyRef WRAP_PubUnwrapSymKey(SecPrivateKeyRef privkey, const SecAsn1I
         return NULL;
     }
     if (SecKeyDecrypt(privkey, kSecPaddingPKCS1, encKey->Data, encKey->Length, bulkkey_buffer, &bulkkey_size)) {
+        free(bulkkey_buffer);
         return NULL;
     }
 
     CFDataRef bulkkey = CFDataCreateWithBytesNoCopy(
         kCFAllocatorDefault, bulkkey_buffer, (CFIndex)bulkkey_size, kCFAllocatorMalloc);
+    if (!bulkkey) free(bulkkey_buffer);
     return (SecSymmetricKeyRef)bulkkey;
 }
 
 
+#if 0
 bool CERT_CheckIssuerAndSerial(SecCertificateRef cert, SecAsn1Item* issuer, SecAsn1Item* serial)
 {
     do {
@@ -553,3 +560,5 @@ bool CERT_CheckIssuerAndSerial(SecCertificateRef cert, SecAsn1Item* issuer, SecA
     } while (0);
     return false;
 }
+
+#endif

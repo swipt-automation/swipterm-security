@@ -76,7 +76,6 @@
 #include <Security/Security.h>
 #include <Security/SecTrust.h>
 #include <Security/SecTrustSettings.h>
-#include <Security/SecTrustSettingsPriv.h>
 #include <Security/oidsalg.h>
 #include <errno.h>
 #include <unistd.h>

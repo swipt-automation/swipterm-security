@@ -233,14 +233,14 @@ static OSStatus nss_smime_get_cipher_for_alg_and_key(SECAlgorithmID* algid,
                                                      unsigned long* cipher)
 {
     SECOidTag algtag;
-    unsigned int keylen_bits;
+    CFIndex keylen_bits;
     unsigned long c;
 
     algtag = SECOID_GetAlgorithmTag(algid);
     switch (algtag) {
         case SEC_OID_RC2_CBC:
-            if (SecKeyGetStrengthInBits(key, algid, &keylen_bits))
-                return SECFailure;
+            if (!key || CFGetTypeID(key) != CFDataGetTypeID()) return SECFailure;
+            keylen_bits = CFDataGetLength((CFDataRef)key) * 8;
             switch (keylen_bits) {
                 case 40:
                     c = SMIME_RC2_CBC_40;

@@ -141,7 +141,7 @@ extern SECStatus WRAP_PubWrapSymKey(SecPublicKeyRef publickey, SecSymmetricKeyRe
 
 
 extern SecSymmetricKeyRef
-WRAP_PubUnwrapSymKey(SecPrivateKeyRef privkey, CSSM_DATA_PTR encKey, SECOidTag bulkalgtag);
+WRAP_PubUnwrapSymKey(SecPrivateKeyRef privkey, const CSSM_DATA *encKey, SECOidTag bulkalgtag);
 
 CFStringRef SECOID_CopyKeyTypeByTag(SECOidTag tag);
 

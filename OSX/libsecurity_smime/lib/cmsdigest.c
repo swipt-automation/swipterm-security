@@ -39,7 +39,7 @@
 
 #include "cmslocal.h"
 
-#include "SecAsn1Item.h"
+#include "secitem.h"
 #include "secoid.h"
 
 #include <security_asn1/secerr.h>

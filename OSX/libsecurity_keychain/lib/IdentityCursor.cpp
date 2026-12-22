@@ -23,6 +23,29 @@
  * IdentityCursor.cpp -- Working with IdentityCursor
  */
 
+#include <Security/Security.h>
+#include <Security/SecKeychainSearch.h>
+#include <security_utilities/cfutilities.h>
+#include <sys/param.h>
+
+using Security::CFRef;
+extern "C" OSStatus SecTrustEvaluateLeafOnly(SecTrustRef, SecTrustResultType *);
+
+struct IdentityCursorPolicyAndID {
+    CFTypeRef mSearchList;
+    CFArrayRef candidates;
+    SecPolicyRef mPolicy;
+    CFStringRef mIDString;
+    bool mReturnOnlyValidIdentities;
+    bool mPreferredIdentityChecked = false;
+    CFRef<SecIdentityRef> mPreferredIdentity;
+    CFIndex index = 0;
+
+    void findPreferredIdentity();
+    bool next(SecIdentityRef &identity);
+};
+
+#if 0
 #include <security_keychain/IdentityCursor.h>
 #include <security_keychain/Identity.h>
 #include <security_keychain/Trust.h>
@@ -65,6 +88,8 @@ IdentityCursorPolicyAndID::~IdentityCursorPolicyAndID() _NOEXCEPT
 	}
 }
 
+#endif
+
 void
 IdentityCursorPolicyAndID::findPreferredIdentity()
 {
@@ -81,41 +106,39 @@ IdentityCursorPolicyAndID::findPreferredIdentity()
 //	StorageManager::KeychainList keychains;
 //	globals().storageManager.optionalSearchList((CFTypeRef)nil, keychains);
 
-	Item item;
-	KCCursor cursor(mSearchList /*keychains*/, kSecGenericPasswordItemClass, &sAttrList);
-	if (!cursor->next(item))
-		return;
+    CFRef<SecKeychainSearchRef> cursor;
+    CFRef<SecKeychainItemRef> item;
+    if (SecKeychainSearchCreateFromAttributes(mSearchList, kSecGenericPasswordItemClass, &sAttrList, cursor.take()) ||
+        SecKeychainSearchCopyNext(cursor, item.take())) return;
 
 	// get persistent certificate reference
 	SecKeychainAttribute itemAttrs[] = { { kSecGenericItemAttr, 0, NULL } };
 	SecKeychainAttributeList itemAttrList = { sizeof(itemAttrs) / sizeof(itemAttrs[0]), itemAttrs };
-	item->getContent(NULL, &itemAttrList, NULL, NULL);
+    if (SecKeychainItemCopyContent(item, NULL, &itemAttrList, NULL, NULL)) return;
+    if (!itemAttrs[0].data) return;
 
 	// find certificate, given persistent reference data
 	CFDataRef pItemRef = CFDataCreateWithBytesNoCopy(NULL, (const UInt8 *)itemAttrs[0].data, itemAttrs[0].length, kCFAllocatorNull);
-	SecKeychainItemRef certItemRef = nil;
-	OSStatus status = SecKeychainItemCopyFromPersistentReference(pItemRef, &certItemRef);
+	SecKeychainItemRef certItemRef = NULL;
+	OSStatus status = pItemRef ? SecKeychainItemCopyFromPersistentReference(pItemRef, &certItemRef) : errSecAllocate;
 	if (pItemRef)
 		CFRelease(pItemRef);
-	item->freeContent(&itemAttrList, NULL);
+    SecKeychainItemFreeContent(&itemAttrList, NULL);
 	if (status || !certItemRef)
 		return;
 
 	// create identity reference, given certificate
-	Item certItem = ItemImpl::required(SecKeychainItemRef(certItemRef));
-	SecPointer<Certificate> certificate(static_cast<Certificate *>(certItem.get()));
-	SecPointer<Identity> identity(new Identity(mSearchList /*keychains*/, certificate));
-
-	mPreferredIdentity = identity;
+    if (CFGetTypeID(certItemRef) == SecCertificateGetTypeID())
+        SecIdentityCreateWithCertificate(mSearchList, (SecCertificateRef)certItemRef, mPreferredIdentity.take());
 
 	if (certItemRef)
 		CFRelease(certItemRef);
 }
 
 bool
-IdentityCursorPolicyAndID::next(SecPointer<Identity> &identity)
+IdentityCursorPolicyAndID::next(SecIdentityRef &identity)
 {
-	SecPointer<Identity> currIdentity;
+    SecIdentityRef currIdentity = NULL;
 	Boolean identityOK = true;
 
 	if (!mPreferredIdentityChecked)
@@ -135,10 +158,11 @@ IdentityCursorPolicyAndID::next(SecPointer<Identity> &identity)
 
 	for (;;)
 	{
-		bool result = IdentityCursor::next(currIdentity);   // base class finds the next identity by keyUsage
+        bool result = index < CFArrayGetCount(candidates);
+        if (result) currIdentity = (SecIdentityRef)CFArrayGetValueAtIndex(candidates, index++);
 		if ( result )
 		{
-			if (mPreferredIdentity && (currIdentity == mPreferredIdentity))
+			if (mPreferredIdentity && CFEqual(currIdentity, mPreferredIdentity.get()))
 			{
 				identityOK = false;	// we already returned this one, move on to the next
 				continue;
@@ -156,38 +180,23 @@ IdentityCursorPolicyAndID::next(SecPointer<Identity> &identity)
 			// Rather than try to duplicate the TP's policy logic here, we'll just call the TP with
 			// a single-element certificate array, no anchors, and no keychains to search.
 
-			SecPointer<Certificate> certificate = currIdentity->certificate();
-			CFRef<SecCertificateRef> certRef(certificate->handle());
-			CFRef<CFMutableArrayRef> anchorsArray(CFArrayCreateMutable(NULL, 1, NULL));
+            CFRef<SecCertificateRef> certRef;
+            if (SecIdentityCopyCertificate(currIdentity, certRef.take())) continue;
 			CFRef<CFMutableArrayRef> certArray(CFArrayCreateMutable(NULL, 1, NULL));
-			if ( !certArray || !anchorsArray )
+			if ( !certArray )
 			{
 				identityOK = false; // skip this and move on to the next one
 				continue;
 			}
 			CFArrayAppendValue(certArray, certRef);
 
-			SecPointer<Trust> trustLite = new Trust(certArray, mPolicy);
-			StorageManager::KeychainList emptyList;
-			// Set the anchors and keychain search list to be empty
-			trustLite->anchors(anchorsArray);
-			trustLite->searchLibs(emptyList);
-			trustLite->evaluate();
-			SecTrustResultType trustResult = trustLite->result();
-
-			if (trustResult == kSecTrustResultRecoverableTrustFailure ||
-				trustResult == kSecTrustResultFatalTrustFailure)
-			{
-				CFArrayRef certChain = NULL;
-				CSSM_TP_APPLE_EVIDENCE_INFO *statusChain = NULL, *evInfo = NULL;
-				trustLite->buildEvidence(certChain, TPEvidenceInfo::overlayVar(statusChain));
-				if (statusChain)
-					evInfo = &statusChain[0];
-				if (!evInfo || evInfo->NumStatusCodes > 0) // per-cert codes means we can't use this cert for this policy
-					trustResult = kSecTrustResultInvalid; // handled below
-				if (certChain)
-					CFRelease(certChain);
-			}
+            CFRef<SecTrustRef> trustLite;
+            SecTrustResultType trustResult = kSecTrustResultInvalid;
+            if (SecTrustCreateWithCertificates(certArray, mPolicy, trustLite.take()) ||
+                SecTrustEvaluateLeafOnly(trustLite, &trustResult) ||
+                trustResult == kSecTrustResultRecoverableTrustFailure ||
+                trustResult == kSecTrustResultFatalTrustFailure)
+                trustResult = kSecTrustResultInvalid;
 			if (trustResult == kSecTrustResultInvalid)
 			{
 				identityOK = false; // move on to the next one
@@ -202,9 +211,10 @@ IdentityCursorPolicyAndID::next(SecPointer<Identity> &identity)
 			}
 
 			// Perform a full trust evaluation on the certificate with the specified policy.
-			SecPointer<Trust> trust = new Trust(certArray, mPolicy);
-			trust->evaluate();
-			trustResult = trust->result();
+            CFRef<SecTrustRef> trust;
+            if (SecTrustCreateWithCertificates(certArray, mPolicy, trust.take()) ||
+                SecTrustEvaluate(trust, &trustResult) || trustResult == kSecTrustResultDeny)
+                trustResult = kSecTrustResultInvalid;
 
 			if (trustResult == kSecTrustResultInvalid ||
 				trustResult == kSecTrustResultRecoverableTrustFailure ||
@@ -236,6 +246,18 @@ IdentityCursorPolicyAndID::next(SecPointer<Identity> &identity)
 }
 
 
+extern "C" CFArrayRef copyPolicyIdentities(CFTypeRef refs, CFArrayRef candidates, SecPolicyRef policy,
+                                           CFStringRef name, bool valid)
+{
+    IdentityCursorPolicyAndID cursor{refs, candidates, policy, name, valid};
+    CFMutableArrayRef matches = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (!matches) return NULL;
+    SecIdentityRef identity = NULL;
+    while (cursor.next(identity)) CFArrayAppendValue(matches, identity);
+    return matches;
+}
+
+#if 0
 IdentityCursor::IdentityCursor(const StorageManager::KeychainList &searchList, CSSM_KEYUSE keyUsage) :
 	mSearchList(searchList),
 	mKeyCursor(mSearchList, (SecItemClass) CSSM_DL_DB_RECORD_PRIVATE_KEY, NULL),
@@ -351,3 +373,5 @@ IdentityCursor::next(SecPointer<Identity> &identity)
 			mCertificateCursor = KCCursor();
 	}
 }
+
+#endif

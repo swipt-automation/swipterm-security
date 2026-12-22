@@ -34,7 +34,6 @@
 #include <Security/cssmapple.h>
 #include <Security/SecTrustSettings.h>
 #include <Security/oidsalg.h>
-#include <security_cdsa_utils/cuFileIo.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 /*

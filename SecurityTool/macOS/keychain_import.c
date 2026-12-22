@@ -29,7 +29,6 @@
 #include "security_tool.h"
 
 #include <utilities/fileIo.h>
-#include <utilities/SecCFWrappers.h>
 
 #include <errno.h>
 #include <unistd.h>
@@ -38,11 +37,9 @@
 #include <Security/SecIdentity.h>
 #include <Security/SecKey.h>
 #include <Security/SecCertificate.h>
-#include <Security/SecKeychainItemExtendedAttributes.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 // SecTrustedApplicationCreateApplicationGroup
-#include <Security/SecTrustedApplicationPriv.h>
 
 #define KC_IMPORT_KEY_PASSWORD_MESSAGE      CFSTR("Enter the password for \"%1$@\":")
 #define KC_IMPORT_KEY_PASSWORD_RETRYMESSAGE CFSTR("Sorry, you entered an invalid password.\n\nEnter the password for \"%1$@\":")
@@ -115,15 +112,15 @@ static int do_keychain_import(
 
         if (externFormat == kSecFormatPKCS12) {
             // handle PKCS12 format with SecPKCS12Import
-            CFMutableDictionaryRef options = CFDictionaryCreateMutableForCFTypes(kCFAllocatorDefault);
+            CFMutableDictionaryRef options = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
             if (!passStr) {
                 __block CFStringRef localStr = NULL;
                 __block CFStringRef nameStr = (fileStr) ? fileStr : CFSTR("import file");
-                CFStringPerformWithCString(nameStr, ^(const char *utf8Str) {
+                char utf8Str[PATH_MAX]; if (CFStringGetCString(nameStr, utf8Str, sizeof(utf8Str), kCFStringEncodingUTF8)) {
                     char* cpassword = prompt_password(utf8Str);
                     if (cpassword) { localStr = CFStringCreateWithCString(NULL, cpassword, kCFStringEncodingUTF8); }
                     free(cpassword);
-                });
+                }
                 passStr = localStr;
             }
             if (passStr) { CFDictionarySetValue(options, kSecImportExportPassphrase, passStr); }

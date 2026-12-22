@@ -37,13 +37,9 @@
 #include <Security/SecKeychainSearch.h>
 #include <Security/SecIdentitySearch.h>
 #include <Security/SecKey.h>
-#include <Security/SecKeyPriv.h>
 #include <Security/SecCertificate.h>
-#include <Security/SecCertificatePriv.h>
 #include <Security/SecItem.h>
 #include <Security/SecAccessControl.h>
-#include <Security/SecAccessControlPriv.h>
-#include <security_cdsa_utils/cuFileIo.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 

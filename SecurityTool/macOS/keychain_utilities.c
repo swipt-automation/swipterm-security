@@ -40,8 +40,6 @@
 #include "readline_cssm.h"
 
 // SecTrustedApplicationValidateWithPath
-#include <Security/SecTrustedApplicationPriv.h>
-#include <Security/SecKeychainPriv.h>
 
 
 void check_obsolete_keychain(const char *kcName)
@@ -686,39 +684,15 @@ print_keychain_item_attributes(FILE *stream, SecKeychainItemRef item, Boolean sh
 
 	if (show_raw_data)
 	{
-		CSSM_DL_DB_HANDLE dldbHandle = {};
-		const CSSM_DB_UNIQUE_RECORD *uniqueRecordID = NULL;
-		CSSM_DATA data = {};
-		status = SecKeychainItemGetDLDBHandle(item, &dldbHandle);
-		if (status)
-		{
-			sec_perror("SecKeychainItemGetDLDBHandle", status);
-			result = 1;
-			goto loser;
-		}
+        UInt32 size = 0;
+        void *raw = NULL;
+        status = SecKeychainItemCopyContent(item, NULL, NULL, &size, &raw);
+        if (status) { result = 1; goto loser; }
+        fputs("raw data:\n", stream);
+        print_buffer(stream, size, raw);
+        fputc('\n', stream);
+        SecKeychainItemFreeContent(NULL, raw);
 
-		status = SecKeychainItemGetUniqueRecordID(item, &uniqueRecordID);
-		if (status)
-		{
-			sec_perror("SecKeychainItemGetUniqueRecordID", status);
-			result = 1;
-			goto loser;
-		}
-
-		status = CSSM_DL_DataGetFromUniqueRecordId(dldbHandle, uniqueRecordID, NULL, &data);
-		if (status)
-		{
-			sec_perror("CSSM_DL_DataGetFromUniqueRecordId", status);
-			result = 1;
-			goto loser;
-		}
-
-		fputs("raw data:\n", stream);
-		print_buffer(stream, data.Length, data.Data);
-		fputc('\n', stream);
-
-		/* @@@ Hmm which allocators should we use here? */
-		free(data.Data);
 	}
 
 	if (show_acl)

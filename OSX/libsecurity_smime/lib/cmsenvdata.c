@@ -160,7 +160,7 @@ OSStatus SecCmsEnvelopedDataEncodeBeforeStart(SecCmsEnvelopedDataRef envd)
     SecCmsRecipientInfoRef* recipientinfos;
     SecCmsContentInfoRef cinfo;
     SecSymmetricKeyRef bulkkey = NULL;
-    CSSM_ALGORITHMS algorithm;
+
     SECOidTag bulkalgtag;
     //CK_MECHANISM_TYPE type;
     //PK11SlotInfo *slot;
@@ -205,26 +205,30 @@ OSStatus SecCmsEnvelopedDataEncodeBeforeStart(SecCmsEnvelopedDataRef envd)
      * with one of the mandatory algorithms (3DES) */
     if ((bulkalgtag = SecCmsContentInfoGetContentEncAlgTag(cinfo)) == SEC_OID_UNKNOWN) {
         rv = SecCmsContentInfoSetContentEncAlg(
-            (SecArenaPoolRef)poolp, cinfo, SEC_OID_DES_EDE3_CBC, NULL, 168);
+            (SecArenaPoolRef)poolp, cinfo, SEC_OID_DES_EDE3_CBC, NULL, 192);
         if (rv != SECSuccess) {
             goto loser;
         }
         bulkalgtag = SEC_OID_DES_EDE3_CBC;
     }
 
-    algorithm = SECOID_FindyCssmAlgorithmByTag(bulkalgtag);
-    if (!algorithm  || SecCmsContentInfoGetBulkKeySize(cinfo) < 0) {
+    CFIndex keysize = ((CFIndex)cinfo->keysize + 7) / 8;
+    if (keysize <= 0) {
         goto loser;
     }
-    rv = SecKeyGenerate(NULL, /* keychainRef */
-                        algorithm,
-                        (uint32_t)SecCmsContentInfoGetBulkKeySize(cinfo),
-                        0, /* contextHandle */
-                        CSSM_KEYUSE_ENCRYPT | CSSM_KEYUSE_DECRYPT,
-                        CSSM_KEYATTR_EXTRACTABLE,
-                        NULL, /* initialAccess */
-                        &bulkkey);
+    uint8_t* key_material = (uint8_t*)malloc((size_t)keysize);
+    if (!key_material) {
+        goto loser;
+    }
+    rv = SecRandomCopyBytes(kSecRandomDefault, (size_t)keysize, key_material);
     if (rv) {
+        free(key_material);
+        goto loser;
+    }
+    bulkkey = (SecSymmetricKeyRef)CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, key_material, keysize, kCFAllocatorMalloc);
+
+    if (!bulkkey) {
+        free(key_material);
         goto loser;
     }
 

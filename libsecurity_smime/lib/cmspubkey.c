@@ -37,7 +37,7 @@
 
 #include "cmslocal.h"
 
-#include "SecAsn1Item.h"
+#include "secitem.h"
 #include "cryptohi.h"
 #include "secoid.h"
 
@@ -94,16 +94,7 @@ OSStatus SecCmsUtilEncryptSymKeyRSAPubKey(PLArenaPool* poolp,
     }
 
     /* allocate memory for the encrypted key */
-#if TARGET_OS_OSX
-    rv = SecKeyGetStrengthInBits(publickey, NULL, &data_len);
-    if (rv) {
-        goto loser;
-    }
-    // Convert length to bytes;
-    data_len = data_len / 8;
-#else
     data_len = SecKeyGetSize(publickey, kSecKeyEncryptedDataSize);
-#endif
 
     encKey->Data = (unsigned char*)PORT_ArenaAlloc(poolp, data_len);
     encKey->Length = data_len;
@@ -469,14 +460,14 @@ OSStatus SecCmsUtilEncryptSymKeyECDH(PLArenaPool* poolp,
         goto out;
     }
 
-    if (CFDataGetLength(key) < 0) {
+    if (CFDataGetLength((CFDataRef)key) < 0) {
         goto out;
     }
-    size_t expectedEncKeyLength = CCCryptorGetOutputLength(ciphercc, (size_t)CFDataGetLength(key), true);
+    size_t expectedEncKeyLength = CCCryptorGetOutputLength(ciphercc, (size_t)CFDataGetLength((CFDataRef)key), true);
     encKey->Data = PORT_ArenaAlloc(poolp, expectedEncKeyLength);
     size_t bytes_output = 0;
     rv = CCCryptorUpdate(
-        ciphercc, CFDataGetBytePtr(key), (size_t)CFDataGetLength(key), encKey->Data, expectedEncKeyLength, &bytes_output);
+        ciphercc, CFDataGetBytePtr((CFDataRef)key), (size_t)CFDataGetLength((CFDataRef)key), encKey->Data, expectedEncKeyLength, &bytes_output);
     if (rv) {
         dprintf("CCCryptorUpdate failed: %d\n", (int)rv);
         goto out;

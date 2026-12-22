@@ -69,11 +69,7 @@
 #include <dispatch/dispatch.h>
 
 #include <CoreFoundation/CFRunLoop.h>
-#include <Security/SecBasePriv.h>
-#include <Security/SecKeychainPriv.h>
-#include <Security/SecCoreAnalytics.h>
 #include <security_asn1/secerr.h>
-#include <os/variant_private.h>
 
 /* Maximum length of an input line in interactive mode. */
 #define MAX_LINE_LEN 4096
@@ -195,13 +191,6 @@ const command commands[] =
 	  "Dump the contents of one or more keychains.",
 	  false },
 
-#ifndef NDEBUG
-	{ "recode-keychain", keychain_recode,
-	  "keychain_to_recode keychain_to_get_secrets_from",
-	  "Recode a keychain to use the secrets from another one.",
-	  false },
-#endif
-
 	{ "create-keypair", key_create_pair,
 	  "[-h] [-a alg] [-s size] [-f date] [-t date] [-d days] [-k keychain] [-A|-T appPath] [description]\n"
 	  "    -a  Use alg as the algorithm, can be rsa, dh, dsa or fee (default rsa)\n"
@@ -215,34 +204,6 @@ const command commands[] =
 	  "If no options are provided, ask the user interactively.",
 	  "Create an asymmetric key pair.",
 	  false },
-
-    { "create-key-loop", key_create_loop,
-      "[-h] -k keychain [description]\n"
-      "    -k  Use the specified keychain rather than the default\n",
-      "Create a symmetric key and destroy it, in a loop.",
-      true },
-
-    { "wait-for-notifications", wait_for_notifications,
-      "[-h]\n",
-      "Call SecKeychainAddCallback() and then run the runloop.",
-      true },
-
-	#if 0
-	/* this was added in mb's integration of PR-3420772, but this is an unimplemented command */
-	{ "create-csr", csr_create,
-	  "[-a alg] [-s size] [-f date] [-t date] [-d days] [-k keychain] [-A|-T appPath] description\n"
-	  "    -a  Use alg as the algorithm, can be rsa, dh, dsa or fee (default rsa)\n"
-	  "    -s  Specify the keysize in bits (default 512)\n"
-	  "    -f  Make a key valid from the specified date\n"
-	  "    -t  Make a key valid to the specified date\n"
-	  "    -d  Make a key valid for the number of days specified from today\n"
-	  "    -k  Use the specified keychain rather than the default\n"
-	  "    -A  Allow any application to access this key without warning (insecure, not recommended!)\n"
-	  "    -T  Specify an application which may access this key (multiple -T options are allowed)\n"
-	  "If no options are provided, ask the user interactively.",
-	  "Create a certificate signing request."
-	  true },
-	#endif
 
 	{ "add-generic-password", keychain_add_generic_password,
 	  "[-h] [-a account] [-s service] [-w password] [options...] [-A|-T appPath] [keychain]\n"
@@ -518,17 +479,6 @@ const command commands[] =
 	"Get the preferred identity to use for a service.",
     false },
 
-	{ "create-db", db_create,
-	  "[-aho0] [-g dl|cspdl] [-m mode] [name]\n"
-	  "    -a  Turn off autocommit\n"
-	  "    -g  Attach to \"guid\" rather than the AppleFileDL\n"
-	  "    -m  Set the inital mode of the created db to \"mode\"\n"
-	  "    -o  Force using openparams argument\n"
-	  "    -0  Force using version 0 openparams\n"
-	  "If no name is provided, ask the user interactively.",
-	  "Create a db using the DL.",
-	  false },
-
 	{ "export" , keychain_export,
 	  "[-k keychain] [-t type] [-f format] [-w] [-p] [-P passphrase] [-o outfile]\n"
 	  "    -k  keychain to export items from\n"
@@ -616,11 +566,6 @@ const command commands[] =
 	  "                 10 - certUsageStatusResponder\n"
 	  "                 11 - certUsageAnyCA",
 	  "Encode or decode CMS messages.",
-	  false  },
-
-	{ "install-mds" , mds_install,
-	  "",		/* no options */
-	  "Install (or re-install) the MDS database.",
 	  false  },
 
 	{ "add-trusted-cert" , trusted_cert_add,
@@ -765,15 +710,6 @@ const command commands[] =
 	  "Display a descriptive message for the given error code(s).",
 	  false },
 
-	{ "create-filevaultmaster-keychain", keychain_createMFV,
-	  "[-p password] [keychain name]\n"
-	  "    -p       Use \"password\" as the password for the keychain being created\n"
-      "    -s  Specify the keysize in bits (default 2048; 1024 & 4096 are allowed)\n"
-	  "By default the keychain will be created in ~/Library/Keychains/.\n"
-	  "Use of the -p option is insecure. Omit it to be prompted.\n",
-      "Create a keychain containing a key pair for FileVault recovery use.",
-	  false },
-
     { "smartcards" , smartcards,
         "token [-l] [-e token] [-d token]\n"
         "  -l         List disabled smartcard tokens]\n"
@@ -782,51 +718,12 @@ const command commands[] =
         "Enable, disable or list disabled smartcard tokens.",
         false },
 
-    { "translocate-policy-check", translocate_policy,
-        "<path to check>\n"
-        "Displays \"Would translocate\" or \"Would not translocate\"\n"
-        "based on the current state of the path and system policy.",
-        "Check whether a path would be translocated.",
-        false },
-
-    { "translocate-status-check", translocate_check,
-        "<path to check>\n"
-        "Displays \"TRANSLOCATED\" or \"NOT TRANSLOCATED\"\n"
-        "for the given path.",
-        "Check whether a path is translocated.",
-        false },
-
-    { "translocate-original-path", translocate_original_path,
-        "<path to check>\n"
-        "If the provided path is translocated, display the original path\n"
-        "If the provided path is not translocated, display the passed in path",
-        "Find the original path for a translocated path.",
-        false },
-
     { "requirement-evaluate", requirement_evaluate,
         "<requirements> [<DER certificate file> ...]\n"
         "Evaluates the given requirement string against the given cert chain.",
         "Evaluate a requirement against a cert chain.",
         false },
 
-#if TARGET_OS_OSX && TARGET_CPU_ARM64
-    { "filevault" , fvunlock,
-        "skip-sc-enforcement <data volume UUID> <operation>\n"
-        "  data volume UUID can by obtained by running diskutil apfs list"
-        "  operation is one of the following:"
-        "     set        Sets SmartCard enforcement to be skipped for the next boot\n"
-        "     reset      Resets any SmartCard overrides\n"
-        "     status     Tells the current state of the SmartCard overrides\n",
-        "Handles FileVault specific settings and overrides.",
-        false },
-#endif
-    { "platformsso", psso,
-        "bypass-login-policy [-u user] [-v volumeUUID]\n"
-        "  -u user name\n"
-        "  -v APFS volume UUID (case insensitive)\n"
-        "  If any argument is missing, the tool will prompt for it\n",
-        "Handles Platform SSO specific settings and overrides.",
-        false },
     {}
 };
 
@@ -834,15 +731,7 @@ const command commands[] =
 int do_quiet = 0;
 int do_verbose = 0;
 
-static bool haveInternal() {
-    static bool checkedInternal = false;
-    static bool haveInternal = false;
-    if (!checkedInternal) {
-        checkedInternal = true;
-        haveInternal = os_variant_has_internal_content("com.apple.security.cltool");
-    }
-    return haveInternal;
-}
+static bool haveInternal(void) { return false; }
 
 /* Return 1 if name matches command & it's not internal or we can show internal commands. */
 static int
@@ -1079,12 +968,14 @@ receive_notifications(void)
 const char *
 sec_errstr(int err)
 {
-    const char *errString;
-    if (IS_SEC_ERROR(err))
-        errString = SECErrorString(err);
-    else
-        errString = cssmErrorString(err);
-    return errString;
+    if (IS_SEC_ERROR(err)) return SECErrorString(err);
+    static _Thread_local char text[1024];
+    CFStringRef message = SecCopyErrorMessageString(err, NULL);
+    if (!message || !CFStringGetCString(message, text, sizeof(text), kCFStringEncodingUTF8) ||
+        CFStringHasPrefix(message, CFSTR("OSStatus ")))
+        snprintf(text, sizeof(text), "unknown error %ld=%lx", (long)err, (unsigned long)(long)err);
+    if (message) CFRelease(message);
+    return text;
 }
 
 void
@@ -1119,7 +1010,7 @@ main(int argc, char * const *argv)
 	/* Do getopt stuff for global options. */
 	optind = 1;
 	optreset = 1;
-	while ((ch = getopt(argc, argv, "hilp:qvR")) != -1)
+	while ((ch = getopt(argc, argv, "hilp:qv")) != -1)
 	{
 		switch  (ch)
 		{
@@ -1142,14 +1033,7 @@ main(int argc, char * const *argv)
 		case 'v':
 			do_verbose = 1;
 			break;
-		case 'R':
-                // ensure that use of `security -R` during early boot doesn't hang waiting to send CA events at shutdown (rdar://146406899)
-                SecCoreAnalyticsSetEnabledForProcess(false);
 
-			// "Recovery mode", do NOT ask security-checksystem to run when using keychain APIs
-			// NOTE: this is a hidden option (not in the usage message)
-                SecKeychainSystemKeychainCheckWouldDeadlock();
-			break;
 		case '?':
 		default:
 			return usage();

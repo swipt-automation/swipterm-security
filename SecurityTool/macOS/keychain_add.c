@@ -43,7 +43,6 @@
 #include <Security/SecTrustedApplication.h>
 
 // SecTrustedApplicationCreateApplicationGroup
-#include <Security/SecTrustedApplicationPriv.h>
 
 
 static int

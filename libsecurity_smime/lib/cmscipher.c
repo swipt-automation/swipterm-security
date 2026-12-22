@@ -107,7 +107,7 @@ SecCmsCipherContextStart(PRArenaPool* poolp, SecSymmetricKeyRef key, SECAlgorith
     CCOptions cipheroptions = kCCOptionPKCS7Padding;
     unsigned int cipher_blocksize = 0;
 
-    if (!key || CFDataGetLength(key) < 0) {
+    if (!key || CFGetTypeID(key) != CFDataGetTypeID() || CFDataGetLength((CFDataRef)key) < 0) {
         return NULL;
     }
 
@@ -215,8 +215,8 @@ SecCmsCipherContextStart(PRArenaPool* poolp, SecSymmetricKeyRef key, SECAlgorith
     if (CCCryptorCreate(encrypt ? kCCEncrypt : kCCDecrypt,
                         alg,
                         cipheroptions,
-                        CFDataGetBytePtr(key),
-                        (size_t)CFDataGetLength(key),
+                        CFDataGetBytePtr((CFDataRef)key),
+                        (size_t)CFDataGetLength((CFDataRef)key),
                         initVector.Data,
                         &ciphercc))
         goto loser;
@@ -276,8 +276,8 @@ void SecCmsCipherContextDestroy(SecCmsCipherContextRef cc)
     PORT_Free(cc);
 }
 
-static unsigned int SecCmsCipherContextLength(
-                                     SecCmsCipherContextRef cc, unsigned int input_len, Boolean final, Boolean encrypt)
+static size_t SecCmsCipherContextLength(
+                                     SecCmsCipherContextRef cc, size_t input_len, Boolean final, Boolean encrypt)
 {
     return ((input_len + cc->block_size - 1) / cc->block_size * cc->block_size) +
     (final ? cc->block_size : 0);
@@ -304,8 +304,8 @@ static unsigned int SecCmsCipherContextLength(
  * passed in to the subsequent decrypt operation, as no output bytes
  * will be stored.
  */
-unsigned int SecCmsCipherContextDecryptLength(
-                                              SecCmsCipherContextRef cc, unsigned int input_len, Boolean final)
+size_t SecCmsCipherContextDecryptLength(
+                                              SecCmsCipherContextRef cc, size_t input_len, Boolean final)
 {
     return SecCmsCipherContextLength(cc, input_len, final, PR_FALSE);
 }
@@ -327,8 +327,8 @@ unsigned int SecCmsCipherContextDecryptLength(
  * passed in to the subsequent encrypt operation, as no output bytes
  * will be stored.
  */
-unsigned int SecCmsCipherContextEncryptLength(
-                                              SecCmsCipherContextRef cc, unsigned int input_len, Boolean final)
+size_t SecCmsCipherContextEncryptLength(
+                                              SecCmsCipherContextRef cc, size_t input_len, Boolean final)
 {
     return SecCmsCipherContextLength(cc, input_len, final, PR_TRUE);
 }
@@ -336,10 +336,10 @@ unsigned int SecCmsCipherContextEncryptLength(
 
 static OSStatus SecCmsCipherContextCrypt(SecCmsCipherContextRef cc,
                                          unsigned char* output,
-                                         unsigned int* output_len_p,
-                                         unsigned int max_output_len,
+                                         size_t* output_len_p,
+                                         size_t max_output_len,
                                          const unsigned char* input,
-                                         unsigned int input_len,
+                                         size_t input_len,
                                          Boolean final,
                                          Boolean encrypt)
 {
@@ -358,7 +358,7 @@ static OSStatus SecCmsCipherContextCrypt(SecCmsCipherContextRef cc,
     if (rv) {
         PORT_SetError(SEC_ERROR_BAD_DATA);
     } else if (output_len_p) {
-        *output_len_p = (unsigned int)bytes_output; /* This cast is safe since bytes_output can't be bigger than max_output_len */
+        *output_len_p = bytes_output;
     }
 
     return rv;
@@ -396,10 +396,10 @@ static OSStatus SecCmsCipherContextCrypt(SecCmsCipherContextRef cc,
  */
     OSStatus SecCmsCipherContextDecrypt(SecCmsCipherContextRef cc,
                                         unsigned char* output,
-                                        unsigned int* output_len_p,
-                                        unsigned int max_output_len,
+                                        size_t* output_len_p,
+                                        size_t max_output_len,
                                         const unsigned char* input,
-                                        unsigned int input_len,
+                                        size_t input_len,
                                         Boolean final)
     {
         return SecCmsCipherContextCrypt(
@@ -443,10 +443,10 @@ static OSStatus SecCmsCipherContextCrypt(SecCmsCipherContextRef cc,
  */
 OSStatus SecCmsCipherContextEncrypt(SecCmsCipherContextRef cc,
                                     unsigned char* output,
-                                    unsigned int* output_len_p,
-                                    unsigned int max_output_len,
+                                    size_t* output_len_p,
+                                    size_t max_output_len,
                                     const unsigned char* input,
-                                    unsigned int input_len,
+                                    size_t input_len,
                                     Boolean final)
 {
     return SecCmsCipherContextCrypt(

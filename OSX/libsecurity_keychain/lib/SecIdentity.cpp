@@ -21,6 +21,10 @@
  * @APPLE_LICENSE_HEADER_END@
  */
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <utilities/SecCFRelease.h>
+
+#if 0
 #include <libDER/libDER.h>
 #include <libDER/asn1Types.h>
 #include <libDER/DER_Decode.h>
@@ -281,6 +285,8 @@ SecIdentityCreate(
 	return identityRef;
 }
 
+#endif
+
 static
 bool _SecIdentityNameIsURL(CFStringRef name)
 {
@@ -295,8 +301,7 @@ bool _SecIdentityNameIsURL(CFStringRef name)
     return result;
 }
 
-static
-CFArrayRef _SecIdentityCopyPossiblePaths(
+extern "C" CFArrayRef _SecIdentityCopyPossiblePaths(
     CFStringRef name, CFStringRef appIdentifier)
 {
     // utility function to build and return an array of possible paths for the given name.
@@ -413,6 +418,7 @@ CFArrayRef _SecIdentityCopyPossiblePaths(
 	return names;
 }
 
+#if 0
 static
 OSStatus _SecIdentityCopyPreferenceMatchingName(
     CFStringRef name,
@@ -472,18 +478,18 @@ OSStatus _SecIdentityCopyPreferenceMatchingName(
 	return status;
 }
 
-static CFStringRef SecIdentityCopyPerAppNameForName(CFStringRef name)
+#endif
+
+extern "C" CFStringRef SecIdentityCopyPerAppNameForName(CFStringRef name, CFStringRef identifier)
 {
     CFStringRef perAppName = NULL;
     // Currently, per-app identity preferences require a URL form name,
     // and the client must not be one whose role is to edit the item's ownership.
-    if (_SecIdentityNameIsURL(name) && !SecXPCClientCanEditPreferenceOwnership()) {
-        CFStringRef identifier = SecXPCCopyClientApplicationIdentifier();
+    if (_SecIdentityNameIsURL(name)) {
         if (identifier) {
             // create per-app name with application identifier in parentheses
             perAppName = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@ (%@)"), name, identifier);
         }
-        CFReleaseNull(identifier);
     }
     if (!perAppName && name) {
         // no application identifier, use name unchanged
@@ -492,6 +498,7 @@ static CFStringRef SecIdentityCopyPerAppNameForName(CFStringRef name)
     return perAppName;
 }
 
+#if 0
 SecIdentityRef SecIdentityCopyPreferred(CFStringRef name, CFArrayRef keyUsage, CFArrayRef validIssuers)
 {
 	// This function will look for a matching preference in the following order:
@@ -1375,3 +1382,4 @@ OSStatus SecIdentitySetSystemIdentity(
 const CFStringRef kSecIdentityDomainDefault = CFSTR("com.apple.systemdefault");
 const CFStringRef kSecIdentityDomainKerberosKDC = CFSTR("com.apple.kerberos.kdc");
 
+#endif

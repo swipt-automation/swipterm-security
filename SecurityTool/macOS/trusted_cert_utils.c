@@ -26,9 +26,6 @@
 #include "trusted_cert_utils.h"
 #include "trusted_cert_ssl.h"
 #include "SecBase64.h"
-#include <Security/SecCertificatePriv.h>
-#include <Security/SecPolicyPriv.h>
-#include <Security/SecBasePriv.h>
 #include <Security/SecTrustSettings.h>
 #if TARGET_OS_OSX
 #include <Security/cssmapple.h>

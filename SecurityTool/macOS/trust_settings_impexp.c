@@ -29,7 +29,6 @@
 #include <Security/SecTrustSettings.h>
 #include <errno.h>
 #include <unistd.h>
-#include <security_cdsa_utils/cuFileIo.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <utilities/fileIo.h>
 

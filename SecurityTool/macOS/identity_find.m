@@ -43,16 +43,11 @@
 #include <Security/SecTrust.h>
 #include <Security/SecItem.h>
 #include <CommonCrypto/CommonDigest.h>
-#include <utilities/SecCFWrappers.h>
 
 // cssmErrorString
-#include <Security/SecBasePriv.h>
 // SecCertificateInferLabel, SecDigestGetData, SecCertificateCopyPublicKeySHA{1,256}Digest
-#include <Security/SecCertificatePriv.h>
 // SecIdentitySearchCreateWithPolicy
-#include <Security/SecIdentitySearchPriv.h>
 // kSecAttrCanSignRecover, kSecAttrCanVerifyRecover
-#include <Security/SecItemPriv.h>
 
 static bool checkKeyUsageOperation(CSSM_KEYUSE keyUse, CSSM_KEYUSE keyOp, NSDictionary *keyAttrs, id secKeyOp) {
     if (keyUse & keyOp) {
@@ -63,7 +58,7 @@ static bool checkKeyUsageOperation(CSSM_KEYUSE keyUse, CSSM_KEYUSE keyOp, NSDict
 
 static bool checkKeyUsage(CSSM_KEYUSE keyUse, NSDictionary *keyAttrs) {
     CSSM_KEYUSE keyOps[] = { CSSM_KEYUSE_ENCRYPT, CSSM_KEYUSE_DECRYPT, CSSM_KEYUSE_SIGN, CSSM_KEYUSE_VERIFY, CSSM_KEYUSE_SIGN_RECOVER, CSSM_KEYUSE_VERIFY_RECOVER, CSSM_KEYUSE_WRAP, CSSM_KEYUSE_UNWRAP, CSSM_KEYUSE_DERIVE };
-    id secKeyOps[] = { (id)kSecAttrCanEncrypt, (id)kSecAttrCanDecrypt, (id)kSecAttrCanSign, (id)kSecAttrCanVerify, (id)kSecAttrCanSignRecover, (id)kSecAttrCanVerifyRecover, (id)kSecAttrCanWrap, (id)kSecAttrCanUnwrap, (id)kSecAttrCanDerive };
+    id secKeyOps[] = { (id)kSecAttrCanEncrypt, (id)kSecAttrCanDecrypt, (id)kSecAttrCanSign, (id)kSecAttrCanVerify, @"snrc", @"vyrc", (id)kSecAttrCanWrap, (id)kSecAttrCanUnwrap, (id)kSecAttrCanDerive };
 
     if (keyUse & CSSM_KEYUSE_ANY) {
         for (size_t i = 0; i < sizeof(keyOps) / sizeof(CSSM_KEYUSE); ++i) {
@@ -87,7 +82,7 @@ CopyMatchingIdentity(CFTypeRef keychainOrArray,
 	// check input hash string and convert to data
 	NSData *hashData = nil;
 	if (hash) {
-        hashData = (__bridge_transfer NSData *)CFDataCreateFromHexString(kCFAllocatorDefault, (__bridge CFStringRef)[NSString stringWithUTF8String:hash]);
+        hashData = (__bridge_transfer NSData *)cfFromHex((__bridge CFStringRef)[NSString stringWithUTF8String:hash]);
 	}
 
 	// filter candidates against the hash (or the name, if no hash provided)
@@ -201,7 +196,7 @@ static void printIdentity(SecIdentityRef identity, SecPolicyRef policy, int ordi
 			CSSM_DATA digest;
 			digest.Length = sizeof(sha1_hash);
 			digest.Data = sha1_hash;
-			if (SecDigestGetData(CSSM_ALGID_SHA1, &digest, &certData) == CSSM_OK) {
+			if (CC_SHA1(certData.Data, (CC_LONG)certData.Length, digest.Data)) {
 				unsigned int i;
 				size_t len = digest.Length;
 				uint8 *cp = digest.Data;
@@ -215,7 +210,7 @@ static void printIdentity(SecIdentityRef identity, SecPolicyRef policy, int ordi
 		if (printName) {
 			char *nameBuf = NULL;
 			CFStringRef nameRef = NULL;
-			status = SecCertificateInferLabel(cert, &nameRef);
+			nameRef = SecCertificateCopySubjectSummary(cert);
 			CFIndex nameLen = (nameRef) ? CFStringGetLength(nameRef) : 0;
 			if (nameLen > 0) {
 				CFIndex bufLen = 1 + CFStringGetMaximumSizeForEncoding(nameLen, kCFStringEncodingUTF8);

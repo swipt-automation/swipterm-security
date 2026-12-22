@@ -27,8 +27,7 @@
 #include "drmaker.h"
 #include "csutilities.h"
 #include <Security/oidsbase.h>
-#include <Security/SecCertificatePriv.h>
-#include <libDER/oids.h>
+#include "port.h"
 //#include <Security/cssmapplePriv.h>
 
 namespace Security {

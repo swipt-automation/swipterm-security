@@ -33,7 +33,6 @@
 #include <libkern/OSByteOrder.h>
 
 // cssmErrorString
-#include <Security/SecBasePriv.h>
 
 
 int display_error_code(int argc, char *const *argv)

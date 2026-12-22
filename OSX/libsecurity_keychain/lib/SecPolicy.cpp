@@ -27,6 +27,10 @@
 #include <CoreFoundation/CFArray.h>
 #include <Security/SecItem.h>
 #include <Security/SecPolicy.h>
+#include <utilities/SecCFRelease.h>
+extern "C" CFStringRef SecPolicyGetName(SecPolicyRef);
+
+#if 0
 #include <Security/SecPolicyPriv.h>
 #include <Security/SecCertificate.h>
 #include <Security/SecCertificatePriv.h>
@@ -541,9 +545,10 @@ SecPolicyCreateWithOID(CFTypeRef policyOID)
 
 /* OS X only: TBD */
 #include <security_utilities/cfutilities.h>
+#endif
 /* New in 10.10 */
 // Takes the "context" policies to extract the revocation and apply it to timeStamp.
-CFArrayRef
+extern "C" CFArrayRef
 SecPolicyCreateAppleTimeStampingAndRevocationPolicies(CFTypeRef policyOrArray)
 {
     CFMutableArrayRef resultPolicyArray = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);

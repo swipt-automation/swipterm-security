@@ -34,8 +34,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <Security/SecKeychain.h>
-#include <Security/SecKeychainPriv.h>
-#include <Security/SecCoreAnalytics.h>
 #include "utilities/SecCFRelease.h"
 
 static int
@@ -103,7 +101,7 @@ int
 keychain_show_info(int argc, char * const *argv)
 {
     // ensure that use of `security show-keychain-info` during early boot doesn't hang waiting to send CA events at shutdown (rdar://146406899)
-    SecCoreAnalyticsSetEnabledForProcess(false);
+
 
 	char *keychainName = NULL;
     int ch, result = 0;

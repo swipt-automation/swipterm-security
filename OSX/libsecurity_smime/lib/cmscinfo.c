@@ -402,12 +402,19 @@ OSStatus SecCmsContentInfoSetContentEncAlgID(SecArenaPoolRef pool,
 
 void SecCmsContentInfoSetBulkKey(SecCmsContentInfoRef cinfo, SecSymmetricKeyRef bulkkey)
 {
-    const CSSM_KEY* cssmKey = NULL;
-
+    if (!bulkkey || !cinfo || CFGetTypeID(bulkkey) != CFDataGetTypeID()) {
+        return;
+    }
+    CFRetainSafe(bulkkey);
+    CFReleaseNull(cinfo->bulkkey);
     cinfo->bulkkey = bulkkey;
-    CFRetainSafe(cinfo->bulkkey);
-    SecKeyGetCSSMKey(cinfo->bulkkey, &cssmKey);
-    cinfo->keysize = cssmKey && cssmKey->KeyHeader.LogicalKeySizeInBits < INT_MAX ? (int)cssmKey->KeyHeader.LogicalKeySizeInBits : 0;
+    long long bulkKeySize = CFDataGetLength((CFDataRef)bulkkey) * 8;
+    if (bulkKeySize < INT_MAX) {
+        cinfo->keysize = (int)bulkKeySize;
+    } else {
+        CFReleaseNull(cinfo->bulkkey);
+        cinfo->keysize = 0;
+    }
 }
 
 SecSymmetricKeyRef SecCmsContentInfoGetBulkKey(SecCmsContentInfoRef cinfo)

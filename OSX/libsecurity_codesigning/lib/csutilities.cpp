@@ -26,29 +26,9 @@
 //
 
 #include "csutilities.h"
-#include <libDER/DER_Encode.h>
-#include <libDER/DER_Keys.h>
-#include <libDER/asn1Types.h>
-#include <libDER/oids.h>
+#include "port.h"
 #include <security_asn1/SecAsn1Coder.h>
 #include <security_asn1/SecAsn1Templates.h>
-#include <Security/SecCertificatePriv.h>
-#include <Security/SecCertificate.h>
-#include <Security/SecPolicyPriv.h>
-#include <utilities/SecAppleAnchorPriv.h>
-#include <utilities/SecInternalReleasePriv.h>
-#include "requirement.h"
-#include <security_utilities/hashing.h>
-#include <security_utilities/debugging.h>
-#include <security_utilities/errors.h>
-#include <sys/mount.h>
-#include <sys/utsname.h>
-#include <sys/fsctl.h>
-#include <errno.h>
-#include <sys/attr.h>
-#include <sys/xattr.h>
-#include <libgen.h>
-#include "debugging.h"
 
 extern "C" {
 
@@ -68,12 +48,8 @@ namespace CodeSigning {
 //
 bool isAppleCA(SecCertificateRef cert)
 {
-	SecAppleTrustAnchorFlags flags = 0;
-	if (SecIsInternalRelease() || SecAreQARootCertificatesEnabled()) {
-		flags |= kSecAppleTrustAnchorFlagsIncludeTestAnchors;
-		flags |= kSecAppleTrustAnchorFlagsAllowNonProduction;
-	}
-	return SecIsAppleTrustAnchor(cert, flags);
+	CFArrayRef anchors = SecTrustGetAppleAnchors();
+	return anchors && CFArrayContainsValue(anchors, CFRangeMake(0, CFArrayGetCount(anchors)), cert);
 }
 
 
@@ -223,6 +199,7 @@ out:
 //
 // Copyfile
 //
+#if !defined(SECURITY_REQUIREMENTS_ONLY)
 Copyfile::Copyfile()
 {
 	if (!(mState = copyfile_state_alloc()))
@@ -623,5 +600,6 @@ bool iterateLargestSubpaths(string path, bool (^pathHandler)(string))
 }
 
 
+#endif
 } // end namespace CodeSigning
 } // end namespace Security

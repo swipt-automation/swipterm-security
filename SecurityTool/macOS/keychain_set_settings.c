@@ -34,7 +34,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <Security/SecKeychain.h>
-#include <Security/SecKeychainPriv.h>
 
 #define PW_BUF_SIZE 512				/* size of buffer to alloc for password */
 

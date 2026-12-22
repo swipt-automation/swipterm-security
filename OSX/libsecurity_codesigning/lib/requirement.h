@@ -115,6 +115,7 @@ public:
 			secureTimestamp(secure_timestamp), teamIdentifier(teamID),platformType(platformType),isSIPProtected(isSIPProtected),
 			onAuthorizedAuthAPFSVolume(onAuthorizedAuthAPFSVolume), onSystemVolume(onSystemVolume), validationCategory(validationCategory) { }
 
+	CFDataRef cdhash = NULL;
 	CFArrayRef certs;								// certificate chain
 	CFDictionaryRef info;							// Info.plist
 	CFDictionaryRef entitlements;					// entitlement plist

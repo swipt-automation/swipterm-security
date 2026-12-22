@@ -26,28 +26,9 @@
 //
 
 #include "reqinterp.h"
-#include "codesigning_dtrace.h"
-#include <Security/SecTrustSettingsPriv.h>
-#include <Security/SecCertificatePriv.h>
-#include <Security/SecFramework.h>
-#include <security_utilities/memutils.h>
-#include <security_utilities/logging.h>
-#include <sys/csr.h>
-#include <IOKit/IOKitLib.h>
-#include <IOKit/IOCFUnserialize.h>
-#include <libDER/oids.h>
+#include "port.h"
 #include "csutilities.h"
-#include "notarization.h"
-#include "legacydevid.h"
-
-#define WAITING_FOR_LIB_AMFI_INTERFACE 1
-
-#if WAITING_FOR_LIB_AMFI_INTERFACE
-#define __mac_syscall __sandbox_ms
-#include <security/mac.h>
-
-#define AMFI_INTF_CD_HASH_LEN 20
-#endif
+#include <security_utilities/logging.h>
 
 namespace Security {
 namespace CodeSigning {
@@ -119,7 +100,7 @@ bool Requirement::Interpreter::eval(int depth)
 	case opTrue:
 		return true;
 	case opIdent:
-		return mContext->directory && getString() == mContext->directory->identifier();
+		return getString() == mContext->identifier;
 	case opAppleAnchor:
 		return appleSigned();
 	case opAppleGenericAnchor:
@@ -147,12 +128,10 @@ bool Requirement::Interpreter::eval(int depth)
 			return left || right;
 		}
 	case opCDHash:
-		if (mContext->directory) {
-			CFRef<CFDataRef> cdhash = mContext->directory->cdhash();
+		{
 			CFRef<CFDataRef> required = getHash();
-			return CFEqual(cdhash, required);
-		} else
-			return false;
+			return mContext->cdhash && CFEqual(mContext->cdhash, required);
+		}
 	case opNot:
 		return !eval(depth);
 	case opInfoKeyField:
@@ -208,15 +187,17 @@ bool Requirement::Interpreter::eval(int depth)
 	case opPlatform:
 		{
 			int32_t targetPlatform = get<int32_t>();
-			return mContext->directory && mContext->directory->platform == targetPlatform;
+			return mContext->cdhash && mContext->platformType == targetPlatform;
 		}
 	case opNotarized:
 		{
-			return isNotarized(mContext);
+			if (mContext->cdhash || mContext->packageChecksum) MacOSError::throwMe(errSecCSUnimplemented);
+			return false;
 		}
 	case opLegacyDevID:
 		{
-			return meetsDeveloperIDLegacyAllowedPolicy(mContext);
+			if (mContext->cdhash || mContext->packageChecksum) MacOSError::throwMe(errSecCSUnimplemented);
+			return false;
 		}
 	default:
 		// opcode not recognized - handle generically if possible, fail otherwise
@@ -377,6 +358,7 @@ bool Requirement::Interpreter::appleAnchored()
 
 static CFStringRef kAMFINVRAMTrustedKeys = CFSTR("AMFITrustedKeys");
 
+#if !defined(SECURITY_REQUIREMENTS_ONLY)
 CFArrayRef Requirement::Interpreter::getAdditionalTrustedAnchors()
 {
     __block CFRef<CFMutableArrayRef> keys = makeCFMutableArray(0);
@@ -506,12 +488,11 @@ bool Requirement::Interpreter::inTrustCache()
     return (err == 0) && (result != 0);
 }
 
+#endif
+
 bool Requirement::Interpreter::appleSigned()
 {
-    if (inTrustCache()) {
-        return true;
-    }
-    else if (appleAnchored()) {
+    if (appleAnchored()) {
 		SecCertificateRef leaf = mContext->cert(leafCert);
 		SecCertificateRef intermed = mContext->cert(-2); // first intermediate
 		if (intermed && leaf) {
@@ -522,16 +503,9 @@ bool Requirement::Interpreter::appleSigned()
 				if (certificateHasField(leaf, macOSSWSigningMarkerOID)) {
 					return true;
 				}
-				// On internal builds, has prodQA (used for CI) marker extension
-				if (csr_check(CSR_ALLOW_APPLE_INTERNAL) == 0) {
-					if (certificateHasField(leaf, macOSSWSigningQAMarkerOID)) {
-						return true;
-					}
-				}
+
 			}
 		}
-    } else if (appleLocalAnchored()) {
-        return true;
     }
     return false;
 }
@@ -603,6 +577,7 @@ bool Requirement::Interpreter::trustedCert(int slot)
 //
 SecTrustSettingsResult Requirement::Interpreter::trustSetting(SecCertificateRef cert, bool isAnchor)
 {
+#if !defined(SECURITY_REQUIREMENTS_ONLY)
     // XXX: Not supported on embedded yet due to lack of supporting API
 #if TARGET_OS_OSX
 	// the SPI input is the uppercase hex form of the SHA-1 of the certificate...
@@ -644,6 +619,9 @@ SecTrustSettingsResult Requirement::Interpreter::trustSetting(SecCertificateRef 
 	}
 #else
     return kSecTrustSettingsResultUnspecified;
+#endif
+#else
+    return requirementTrustSetting(cert, isAnchor);
 #endif
 }
 
@@ -789,7 +767,7 @@ bool Requirement::Interpreter::Match::inequality(CFTypeRef candidate, CFStringCo
 //
 Fragments::Fragments()
 {
-	mMyBundle = SecFrameworkGetBundle();
+	mMyBundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.security"));
 }
 
 
@@ -805,6 +783,7 @@ bool Fragments::evalNamed(const char *type, const std::string &name, const Requi
 
 CFDataRef Fragments::fragment(const char *type, const std::string &name)
 {
+	if (!mMyBundle) MacOSError::throwMe(errSecCSUnimplemented);
 	string key = name + "!!" + type;	// compound key
 	StLock<Mutex> _(mLock);				// lock for cache access
 	FragMap::const_iterator it = mFragments.find(key);
@@ -816,7 +795,7 @@ CFDataRef Fragments::fragment(const char *type, const std::string &name)
 				if (req->validateBlob(CFDataGetLength(data)))	// looks like a Requirement...
 					fragData = data;			// ... so accept it
 				else
-					Syslog::warning("Invalid sub-requirement at %s", cfString(fragURL).c_str());
+					secnotice("csinterp", "Invalid sub-requirement at %@", fragURL.get());
 			}
 		if (CODESIGN_EVAL_REQINT_FRAGMENT_LOAD_ENABLED())
 			CODESIGN_EVAL_REQINT_FRAGMENT_LOAD(type, name.c_str(), fragData ? CFDataGetBytePtr(fragData) : NULL);

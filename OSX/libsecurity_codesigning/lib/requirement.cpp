@@ -26,7 +26,7 @@
 //
 #include "requirement.h"
 #include "reqinterp.h"
-#include "codesigning_dtrace.h"
+#include "port.h"
 #include <security_utilities/errors.h>
 #include <security_utilities/unix++.h>
 #include <security_utilities/logging.h>
@@ -76,7 +76,7 @@ bool Requirement::validates(const Requirement::Context &ctx, OSStatus failure /*
 			CODESIGN_EVAL_REQINT_END(this, failure);
 			return false;
 		}
-#if !TARGET_OS_SIMULATOR
+#if !defined(SECURITY_REQUIREMENTS_ONLY) && !TARGET_OS_SIMULATOR
 	case lwcrForm: {
 		CFRef<CFDataRef> lwcr = createlwcrFormData();
 		if (evaluateLightweightCodeRequirement(ctx, lwcr)) {
@@ -120,7 +120,7 @@ SecCertificateRef Requirement::Context::cert(int ix) const
 	if (certs) {
 		if (ix < 0)
 			ix += certCount();
-		if (ix >= CFArrayGetCount(certs))
+		if (ix < 0 || ix >= CFArrayGetCount(certs))
 		    return NULL;
 		if (CFTypeRef element = CFArrayGetValueAtIndex(certs, ix))
 			return SecCertificateRef(element);

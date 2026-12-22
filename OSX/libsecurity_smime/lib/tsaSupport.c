@@ -43,7 +43,7 @@
 #include <Security/SecCmsSignedData.h>
 #include <Security/SecCmsSignerInfo.h>
 #include <Security/SecImportExport.h>
-#include <Security/SecFramework.h>
+
 #include <Security/SecPolicy.h>
 #include <Security/SecTrustPriv.h>
 #include <utilities/SecCFRelease.h>
@@ -421,7 +421,7 @@ void displayTSTInfo(SecAsn1TSATSTInfo* tstInfo)
 
 #pragma mark----- TimeStamp Response using XPC -----
 
-#include <xpc/private.h>
+#include <xpc/xpc.h>
 
 static OSStatus checkForNonDERResponse(const unsigned char* resp, size_t respLen)
 {
@@ -520,10 +520,10 @@ static OSStatus sendTSARequestWithXPC(const unsigned char* tsaReq,
     const char* urlstr = (tsaURL ? (const char*)tsaURL : "");
     xpc_object_t url_as_xpc_string = xpc_string_create(urlstr);
 
-    xpc_object_t message = xpc_create_with_format(
-        "{operation: TimeStampRequest, ServerURL: %value, TimeStampRequest: %value}",
-        url_as_xpc_string,
-        tsaReqData);
+    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(message, "operation", "TimeStampRequest");
+    xpc_dictionary_set_value(message, "ServerURL", url_as_xpc_string);
+    xpc_dictionary_set_value(message, "TimeStampRequest", tsaReqData);
 
     xpc_connection_send_message_with_reply(con, message, xpc_queue, ^(xpc_object_t reply) {
         tsaDebug("xpc_connection_send_message_with_reply handler called back\n");
@@ -644,7 +644,7 @@ CFMutableDictionaryRef SecCmsTSAGetDefaultContext(CFErrorRef* error)
     CFPropertyListFormat format = 0;
     OSStatus status = noErr;
 
-    require_action(secFWbundle = SecFrameworkGetBundle(),
+    require_action(secFWbundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.security")),
                    xit,
                    status = errSecInternalError);
     CFRetain(secFWbundle);
@@ -911,7 +911,7 @@ static OSStatus SecTSAValidateTimestamp(const SecAsn1TSATSTInfo* tstInfo,
     memcpy(timeStr, tstInfo->genTime.Data, tstInfo->genTime.Length);
     timeStr[tstInfo->genTime.Length] = 0;
     require_noerr(convertGeneralizedTimeToCFAbsoluteTime(timeStr, &genTime), xit);
-    if (SecCertificateIsValidX(signerCert, genTime)) {  // iOS?
+    if (SecCertificateIsValid(signerCert, genTime)) {  // iOS?
         result = noErr;
     } else {
         result = errSecTimestampInvalid;
@@ -1073,7 +1073,7 @@ static OSStatus verifySigners(SecCmsSignedDataRef signedData, int numberOfSigner
     int rx;
 
     if (!policy) {
-        require(policy = SecPolicyCreateWithOID(kSecPolicyAppleTimeStamping), xit);
+        require(policy = SecPolicyCreateWithProperties(kSecPolicyAppleTimeStamping, NULL), xit);
     }
 
     int jx;
@@ -1133,6 +1133,7 @@ static OSStatus verifySigners(SecCmsSignedDataRef signedData, int numberOfSigner
             } break;
         }
 
+#ifndef NDEBUG
         rx = SecTrustGetResult(trustRef, &trustResultType, &certChain, &statusChain);
         dtprintf("[%s] SecTrustGetResult: result: %d, type: %d\n", __FUNCTION__, rx, trustResultType);
         certCount = certChain ? CFArrayGetCount(certChain) : 0;
@@ -1145,6 +1146,7 @@ static OSStatus verifySigners(SecCmsSignedDataRef signedData, int numberOfSigner
             debugShowExtendedTrustResult(jx, extendedResult);
             CFReleaseNull(extendedResult);
         }
+#endif
 
         CFReleaseNull(trustRef);
     }

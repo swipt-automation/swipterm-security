@@ -36,9 +36,7 @@
 #include <libkern/OSByteOrder.h>
 #include <Security/SecACL.h>
 #include <Security/SecItem.h>
-#include <Security/SecItemPriv.h>
 #include <Security/SecKeychainItem.h>
-#include <Security/SecKeychainItemPriv.h>
 #include <Security/SecKeychainSearch.h>
 #include <Security/SecCertificate.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -47,7 +45,6 @@
 #include <utilities/SecCFRelease.h>
 
 // SecDigestGetData, SecKeychainSearchCreateForCertificateByEmail, SecCertificateFindByEmail
-#include <Security/SecCertificatePriv.h>
 
 Boolean	gDeleteIt = 0;
 

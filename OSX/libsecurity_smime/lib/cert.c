@@ -743,23 +743,10 @@ SECItem* CERT_FindSMimeProfile(SecCertificateRef cert)
 // free up the storage allocated in retItem->data.
 SECStatus CERT_FindSubjectKeyIDExtension(SecCertificateRef cert, SECItem* retItem)
 {
-    CSSM_DATA_PTR fieldValue = NULL;
-    OSStatus ortn;
-    CSSM_X509_EXTENSION* extp;
-    CE_SubjectKeyID* skid;
-
-    ortn = SecCertificateCopyFirstFieldValue(cert, &CSSMOID_SubjectKeyIdentifier, &fieldValue);
-    if (ortn || (fieldValue == NULL)) {
-        /* this cert doesn't have that extension */
-        return SECFailure;
-    }
-    extp = (CSSM_X509_EXTENSION*)fieldValue->Data;
-    skid = (CE_SubjectKeyID*)extp->value.parsedValue;
-    retItem->Data = (uint8*)PORT_Alloc(skid->Length);
-    retItem->Length = skid->Length;
-    memmove(retItem->Data, skid->Data, retItem->Length);
-    SecCertificateReleaseFirstFieldValue(cert, &CSSMOID_SubjectKeyIdentifier, fieldValue);
-    return SECSuccess;
+    CFDataRef skid = SecCertificateGetSubjectKeyID(cert);
+    if (!skid) return SECFailure;
+    SECItem item = {(size_t)CFDataGetLength(skid), (uint8_t*)CFDataGetBytePtr(skid)};
+    return SECITEM_CopyItem(NULL, retItem, &item);
 }
 
 // Extract the issuer and serial number from a certificate

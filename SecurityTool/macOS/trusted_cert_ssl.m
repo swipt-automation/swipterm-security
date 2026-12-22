@@ -55,9 +55,7 @@
 #include <Security/SecTrust.h>
 #include <Security/SecProtocolOptions.h>
 
-#include <SecurityFoundation/SFCertificateData.h>
 
-#include <nw/private.h>
 
 
 @interface TLSConnection : NSObject
@@ -174,7 +172,7 @@
         }, self.queue);
     };
     nw_parameters_t parameters = nw_parameters_create_secure_tcp(configure_tls, NW_PARAMETERS_DEFAULT_CONFIGURATION);
-    nw_parameters_set_indefinite(parameters, false); // so we don't enter the 'waiting' state on TLS failure
+
     nw_connection_t connection = nw_connection_create(endpoint, parameters);
     NW_RELEASE(endpoint);
     NW_RELEASE(parameters);
@@ -194,7 +192,7 @@
         uint16_t port = nw_endpoint_get_port(remote);
         // note: this code does not handle or expect nw_connection_state_waiting,
         // since the connection parameters specified a definite connection.
-        if (state == nw_connection_state_failed) {
+        if (state == nw_connection_state_failed || state == nw_connection_state_waiting) {
             if (self.verbose > 0) {
                 fprintf(stderr, "connection to %s port %u (%s) failed\n", host, port, protocol);
             }
@@ -399,89 +397,11 @@ int evaluate_ssl(const char *urlstr, int verbose, SecTrustRef * CF_RETURNS_RETAI
     return 0;
 }
 
-static bool isHex(unichar c)
-{
-    return ((c >= 0x30 && c <= 0x39) || /* 0..9 */
-            (c >= 0x41 && c <= 0x46) || /* A..F */
-            (c >= 0x61 && c <= 0x66));  /* a..f */
-}
-
-static bool isEOL(unichar c)
-{
-    return (c == 0x0D || c == 0x0A);
-}
-
 CF_RETURNS_RETAINED CFStringRef CopyCertificateTextRepresentation(SecCertificateRef certificate)
 {
-    if (!certificate) {
-        return NULL;
-    }
-    @autoreleasepool {
-        NSData *certData = [[[SFCertificateData alloc] initWithCertificate:certificate] tabDelimitedTextData];
-        NSString *certStr = [[NSString alloc] initWithData:certData encoding:NSUnicodeStringEncoding];
-        NSMutableString *outStr = [NSMutableString stringWithCapacity:0];
-        [outStr appendString:certStr];
-
-        // process the output for readability by changing tabs to spaces
-        CFIndex index, count = [outStr length];
-        for (index = 1; index < count; index++) {
-            unichar c = [outStr characterAtIndex:index];
-            unichar p = [outStr characterAtIndex:index-1];
-            if (isEOL(p)) { // start of line
-                while (c == 0x09) { // convert tabs to spaces until non-tab found
-                    [outStr replaceCharactersInRange:NSMakeRange(index, 1) withString:@" "];
-                    c = [outStr characterAtIndex:++index];
-                }
-            } else if (c == 0x09) { // tab found between label and value
-                if (p == 0x20) { // continue the run of spaces
-                    [outStr replaceCharactersInRange:NSMakeRange(index, 1) withString:@" "];
-                } else { // insert colon delimiter and space
-                    [outStr replaceCharactersInRange:NSMakeRange(index, 1) withString:@": "];
-                    count++; // we inserted an extra character
-                }
-            }
-        }
-        // remove spaces in hexadecimal data representations for compactness
-        count = [outStr length];
-        index = 0;
-        while (++index < count) {
-            unichar c = [outStr characterAtIndex:index];
-            unichar p = [outStr characterAtIndex:index-1];
-            // possible start of hex data run occurs after colon delimiter
-            if (p == 0x3A && c == 0x20) {
-                CFIndex start = index;
-                CFIndex len = 0;
-                while ((start+len+3 < count)) {
-                    // scan for repeating three-character pattern
-                    unichar first = [outStr characterAtIndex:start+len+0];
-                    if (first != 0x20) {
-                        break;
-                    }
-                    unichar second = [outStr characterAtIndex:start+len+1];
-                    unichar third = [outStr characterAtIndex:start+len+2];
-                    unichar last = [outStr characterAtIndex:start+len+3];
-                    if (isHex(second) && isHex(third)) {
-                        len += 3;
-                    } else if (isEOL(second) && isHex(third) && isHex(last)) {
-                        len += 4; // pattern continues on next line
-                    } else {
-                        break;
-                    }
-                }
-                if (len > 0) {
-                    // skip over the first space after the colon, which we want to keep
-                    for (CFIndex idx = start+1; idx < count && idx < start+len; idx++) {
-                        c = [outStr characterAtIndex:idx];
-                        if (c == 0x20 || isEOL(c)) {
-                            [outStr deleteCharactersInRange:NSMakeRange(idx,1)];
-                            count--; // we removed a character from the total length
-                            len--; // our substring also has one less character
-                        }
-                    }
-                }
-            }
-        }
-        return CFBridgingRetain(outStr);
-    }
+    CFDictionaryRef values = SecCertificateCopyValues(certificate, NULL, NULL);
+    if (!values) return CFCopyDescription(certificate);
+    CFStringRef result = CFCopyDescription(values);
+    CFRelease(values);
+    return result;
 }
-

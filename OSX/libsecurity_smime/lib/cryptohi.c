@@ -55,6 +55,7 @@
 #define dprintf(args...) fprintf(stderr, args)
 #endif
 
+#if USE_CDSA_CRYPTO
 static CSSM_CSP_HANDLE gCsp = 0;
 static char gCssmInitialized = 0;
 
@@ -152,6 +153,8 @@ OSStatus cmsNullWrapKey(SecKeyRef refKey, CSSM_KEY_PTR rawKey)
 loser:
     return crtn;
 }
+
+#endif
 
 CSSM_ALGORITHMS
 SECOID_FindyCssmAlgorithmByTag(SECOidTag algTag)
@@ -459,6 +462,7 @@ SECStatus VFY_VerifyDigest(SECItem* digest,
     return VFY_VerifyAll(digest->Data, digest->Length, pk, sig, digAlgTag, sigAlgTag, true);
 }
 
+#if USE_CDSA_CRYPTO
 SECStatus WRAP_PubWrapSymKey(SecPublicKeyRef publickey, SecSymmetricKeyRef bulkkey, CSSM_DATA_PTR encKey)
 {
     OSStatus rv;
@@ -524,3 +528,4 @@ out:
     SEC_PrintCFError(error);
     return bk;
 }
+#endif

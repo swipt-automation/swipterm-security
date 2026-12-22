@@ -25,15 +25,11 @@
 
 #include <getopt.h>
 #include <stdio.h>
-#include <Security/AuthorizationPriv.h>
 #include <utilities/SecCFRelease.h>
-#include <libproc.h>
-#include <sys/proc_info.h>
 #include <os/log.h>
 
 #include "authz.h"
 #include "security_tool.h"
-#include "fvunlock.h"
 
 static AuthorizationRef
 read_auth_ref_from_stdin(void)
@@ -77,24 +73,6 @@ write_auth_ref_to_stdout(AuthorizationRef auth_ref)
 		return 0;
 
 	return -1;
-}
-
-static OSStatus
-reset_database(const char *volumeUUID)
-{
-    os_log_debug(OS_LOG_DEFAULT, "Verifying volume %s", volumeUUID);
-    OSStatus status = verifyVolume(volumeUUID);
-    if (status != noErr) {
-        return status;
-    }
-    
-    os_log_debug(OS_LOG_DEFAULT, "Recovery setup in progress");
-    status = recoverySetup();
-    if (status != noErr) {
-        return status;
-    }
-    
-    return fvUnlockWriteResetDb(volumeUUID);
 }
 
 static void
@@ -148,30 +126,6 @@ read_dict_from_stdin(void)
 	return right_dict;
 }
 
-static pid_t get_authd_pid(void)
-{
-    int n = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
-    
-    int *buffer = (int *)malloc(sizeof(int)*n);
-    int count = proc_listpids(PROC_ALL_PIDS, 0, buffer, n*sizeof(int));
-
-    for (int i = 0; i < count; i++) {
-        int pid = buffer[i];
-        if (pid == 0) {
-            continue;
-        }
-        char path[PATH_MAX + 1];
-        if (proc_pidpath(pid, &path, PATH_MAX)) {
-            if (strcmp(path, "/System/Library/Frameworks/Security.framework/Versions/A/XPCServices/authd.xpc/Contents/MacOS/authd") == 0) {
-                free(buffer);
-                return pid;
-            }
-        }
-    }
-    free(buffer);
-    return 0;
-}
-
 int
 authorizationdb(int argc, char * const * argv)
 {
@@ -200,41 +154,8 @@ authorizationdb(int argc, char * const * argv)
 
     if (!strcmp("reset", argv[0]))
     {
-        if (!isInFVUnlock())
-        {
-            os_log_debug(OS_LOG_DEFAULT, "Live reset command requested");
-
-            if (geteuid() != 0)
-            {
-                fprintf(stderr, "This operation must be done as root\n");
-                return -1;
-            }
-            status = remove("/var/db/auth.db");
-            if (status)
-            {
-                fprintf(stderr, "Authorization Database reset failed: %d\n", status);
-                return -1;
-            }
-            pid_t authdPid = get_authd_pid();
-            if (authdPid > 0)
-            {
-                os_log_debug(OS_LOG_DEFAULT, "Restarting authd [%d]", authdPid);
-                kill(authdPid, SIGQUIT);
-            }
-            printf("Authorization Database was reset\n");
-        }
-        else
-        {
-            os_log_debug(OS_LOG_DEFAULT, "Recovery reset command requested: %d", argc);
-            if (argc == 2)
-            {
-                status = reset_database(argv[1]);
-            }
-            else
-            {
-                return SHOW_USAGE_MESSAGE;
-            }
-        }
+        if (geteuid() != 0) return errAuthorizationDenied;
+        status = remove("/var/db/auth.db");
     }
 	else if (argc > 1)
 	{

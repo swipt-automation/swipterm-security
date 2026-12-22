@@ -24,18 +24,15 @@
 //
 // SecRequirement - API frame for SecRequirement objects
 //
-#include "cs.h"
-#include "Requirements.h"
-#include "reqparser.h"
-#include "reqmaker.h"
+#include "port.h"
+#include "reqinterp.h"
 #include "reqdumper.h"
-#include <Security/SecCertificatePriv.h>
-#include <security_utilities/cfutilities.h>
-#import "LWCRHelper.h"
+#include "SecRequirementPriv.h"
 
 using namespace CodeSigning;
 
 
+#if !defined(SECURITY_REQUIREMENTS_ONLY)
 //
 // CF-standard type code function
 //
@@ -147,24 +144,36 @@ OSStatus SecRequirementCopyData(SecRequirementRef requirementRef, SecCSFlags fla
 }
 
 
+#endif
+static const Requirement *readRequirement(SecRequirementRef reference, CFRef<CFDataRef> &data)
+{
+	MacOSError::check(SecRequirementCopyData(reference, 0, &data.aref()));
+	const Requirement *req = reinterpret_cast<const Requirement *>(CFDataGetBytePtr(data));
+	if (CFDataGetLength(data) < sizeof(Requirement) || !req->validateBlob(CFDataGetLength(data)))
+		MacOSError::throwMe(errSecCSReqInvalid);
+	return req;
+}
+
+#pragma GCC visibility push(default)
 //
 // Generate source form for a SecRequirement (decompile/disassemble)
 //
 OSStatus SecRequirementCopyString(SecRequirementRef requirementRef, SecCSFlags flags,
 	CFStringRef *text)
-{
-	BEGIN_CSAPI
+try {
 	
-	const Requirement *req = SecRequirement::required(requirementRef)->requirement();
-	checkFlags(flags);
-	CodeSigning::Required(text);
+	if (flags) return errSecCSInvalidFlags;
+	if (!requirementRef || !text) return errSecCSObjectRequired;
+	CFRef<CFDataRef> data;
+	const Requirement *req = readRequirement(requirementRef, data);
 	*text = makeCFString(Dumper::dump(req));
-
-	END_CSAPI
+	return errSecSuccess;
+} catch (const CommonError &e) {
+	return e.osStatus();
+} catch (...) {
+	return errSecCSInternalError;
 }
 
-
-//
 CFStringRef kSecRequirementKeyInfoPlist = CFSTR("requirement:eval:info");
 CFStringRef kSecRequirementKeyEntitlements = CFSTR("requirement:eval:entitlements");
 CFStringRef kSecRequirementKeyIdentifier = CFSTR("requirement:eval:identifier");
@@ -176,16 +185,15 @@ CFStringRef kSecRequirementKeyTeamIdentifier = CFSTR("requirement:eval:team_iden
 OSStatus SecRequirementEvaluate(SecRequirementRef requirementRef,
 	CFArrayRef certificateChain, CFDictionaryRef context,
 	SecCSFlags flags)
-{
-	BEGIN_CSAPI
-
-	const Requirement *req = SecRequirement::required(requirementRef)->requirement();
-	checkFlags(flags);
-	CodeSigning::Required(certificateChain);
+try {
+	if (flags) return errSecCSInvalidFlags;
+	if (!requirementRef || !certificateChain) return errSecCSObjectRequired;
+	CFRef<CFDataRef> data;
+	const Requirement *req = readRequirement(requirementRef, data);
 
 	SecCSDigestAlgorithm checksumAlgorithm = kSecCodeSignatureNoHash;
 	if (context) {
-		CFRef<CFNumberRef> num = (CFNumberRef)CFDictionaryGetValue(context, kSecRequirementKeyChecksumAlgorithm);
+		CFNumberRef num = (CFNumberRef)CFDictionaryGetValue(context, kSecRequirementKeyChecksumAlgorithm);
 		if (num) {
 			checksumAlgorithm = (SecCSDigestAlgorithm)cfNumber<uint32_t>(num);
 		}
@@ -209,12 +217,22 @@ OSStatus SecRequirementEvaluate(SecRequirementRef requirementRef,
 		context ? CFDateRef(CFDictionaryGetValue(context, kSecRequirementKeySecureTimestamp)) : NULL,
 		teamID
 	);
+	if (context) {
+		ctx.cdhash = CFDataRef(CFDictionaryGetValue(context, kSecCodeInfoUnique));
+		if (CFTypeRef platform = CFDictionaryGetValue(context, kSecCodeInfoPlatformIdentifier))
+			ctx.platformType = cfNumber<uint32_t>(CFNumberRef(platform));
+	}
 	req->validate(ctx);
 	
-	END_CSAPI
+	return errSecSuccess;
+} catch (const CommonError &e) {
+	return e.osStatus();
+} catch (...) {
+	return errSecCSInternalError;
 }
+#pragma GCC visibility pop
 
-
+#if !defined(SECURITY_REQUIREMENTS_ONLY)
 //
 // Assemble a requirement set (as a CFData) from a dictionary of requirement objects.
 // An empty set is allowed.
@@ -356,3 +374,5 @@ OSStatus SecRequirementsCopyString(CFTypeRef input, SecCSFlags flags, CFStringRe
 
 	END_CSAPI
 }
+
+#endif
