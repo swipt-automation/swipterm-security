@@ -32,18 +32,11 @@
 namespace Security {
 namespace CodeSigning {
 
-// Performs an online check for a ticket, and returns true if a revocation ticket is found.
-bool checkNotarizationServiceForRevocation(CFDataRef hash, SecCSDigestAlgorithm hashType, double *date);
-
 // Performs an offline notarization check for the hash represented in the requirement context
 // and returns whether the hash has a valid, unrevoked notarization ticket.
 bool isNotarized(const Requirement::Context *context);
 
-// Representation-specific methods for extracting a stapled ticket and registering
-// it with the notarization daemon.
 CFDataRef copyStapledTicketInBundle(const std::string& path);
-void registerStapledTicketInPackage(const std::string& path);
-void registerStapledTicketWithSystem(CFDataRef ticketData);
 
 } // end namespace CodeSigning
 } // end namespace Security

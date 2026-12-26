@@ -916,46 +916,9 @@ void BundleDiskRep::Writer::component(CodeDirectory::SpecialSlot slot, CFDataRef
 			rep->createMeta();
 			string path = rep->metaPath(name);
 
-#if TARGET_OS_OSX
-			// determine AFSC status if we are told to preserve compression
-			bool conductCompression = false;
-			cmpInfo cInfo;
-			if (this->getPreserveAFSC()) {
-				struct stat statBuffer;
-				if (stat(path.c_str(), &statBuffer) == 0) {
-					if (queryCompressionInfo(path.c_str(), &cInfo) == 0) {
-						if (cInfo.compressionType != 0 && cInfo.compressedSize > 0) {
-							conductCompression = true;
-						}
-					}
-				}
-			}
-#endif
-
 			AutoFileDesc fd(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 			fd.writeAll(CFDataGetBytePtr(data), CFDataGetLength(data));
 			fd.close();
-
-#if TARGET_OS_OSX
-			// if the original file was compressed, compress the new file after move
-			if (conductCompression) {
-				CFMutableDictionaryRef options = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-				CFStringRef val = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("%d"), cInfo.compressionType);
-				CFDictionarySetValue(options, kAFSCCompressionTypes, val);
-				CFRelease(val);
-
-				CompressionQueueContext compressionQueue = CreateCompressionQueue(NULL, NULL, NULL, NULL, options);
-
-				if (!CompressFile(compressionQueue, path.c_str(), NULL)) {
-					secinfo("bundlediskrep", "%p Failed to queue compression of file %s", this, path.c_str());
-					MacOSError::throwMe(errSecCSInternalError);
-				}
-
-				FinishCompressionAndCleanUp(compressionQueue);
-				compressionQueue = NULL;
-				CFRelease(options);
-			}
-#endif
 
 			mWrittenFiles.insert(name);
 		} else
@@ -1011,12 +974,6 @@ void BundleDiskRep::Writer::purgeMetaDirectory()
 		}
 	}
 	
-}
-
-void BundleDiskRep::registerStapledTicket()
-{
-	CFRef<CFDataRef> ticket = copyStapledTicket();
-	registerStapledTicketWithSystem(ticket);
 }
 
 CFDataRef BundleDiskRep::copyStapledTicket()

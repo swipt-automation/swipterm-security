@@ -25,13 +25,12 @@
 // StaticCode - SecStaticCode API objects
 //
 #include "StaticCode.h"
-#include "SecTask.h"
+#include <Security/SecTask.h>
 #include "Code.h"
 #include "reqmaker.h"
 #include "machorep.h"
 #if TARGET_OS_OSX
 #include "drmaker.h"
-#include "notarization.h"
 #endif
 #include "reqdumper.h"
 #include "reqparser.h"
@@ -62,34 +61,21 @@
 #include <security_utilities/casts.h>
 #include <Security/CMSDecoder.h>
 #include <security_utilities/logging.h>
+#import <utilities/entitlements.h>
 #include <dirent.h>
 #include <sys/xattr.h>
 #include <sstream>
-#include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <dispatch/private.h>
 #include <os/assumes.h>
-#include <os/feature_private.h>
 #include <os/variant_private.h>
 #include <regex.h>
-#import <utilities/entitlements.h>
 #import <Security/SecInternalReleasePriv.h>
 
-#define CORE_ENTITLEMENTS_I_KNOW_WHAT_IM_DOING
 #include <CoreEntitlements/CoreEntitlementsPriv.h>
-#include <CoreEntitlements/EntitlementsPriv.h>
 #import <CoreEntitlements/FoundationUtils.h>
 
 #import "LWCRHelper.h"
 #include <kern/cs_blobs.h>
-
-#import <CoreTrust/CTEvaluate.h>
-#if !TARGET_OS_SIMULATOR
-#import <libamfi-interface.h>
-#endif
-
-#if TARGET_OS_OSX
-#import <rootless.h>
-#endif
 
 namespace Security {
 namespace CodeSigning {
@@ -169,7 +155,7 @@ SecStaticCode::SecStaticCode(DiskRep *rep, uint32_t flags)
 	  mProgressQueue("com.apple.security.validation-progress", false, QOS_CLASS_UNSPECIFIED),
 	  mOuterScope(NULL), mResourceScope(NULL), mInfoDictValidated(false), mEntitlementsValidated(false),
 	  mDesignatedReq(NULL), mGotResourceBase(false), mMonitor(NULL), mLimitedAsync(NULL),
-	  mFlags(flags), mNotarizationChecked(false), mStaplingChecked(false), mNotarizationDate(NAN),
+	  mFlags(flags),
 	  mNetworkEnabledByDefault(true), mTrustedSigningCertChain(false), mValidationCategory(CS_VALIDATION_CATEGORY_INVALID)
 
 {
@@ -190,7 +176,7 @@ SecStaticCode::SecStaticCode(DiskRep *rep, uint32_t flags)
 //
 SecStaticCode::~SecStaticCode() _NOEXCEPT
 try {
-	SecCEReleaseContext(&mCEQueryContext);
+	CEReleaseManagedContext(&mCEQueryContext);
 	::free(const_cast<Requirement *>(mDesignatedReq));
 	delete mResourcesValidContext;
 	delete mLimitedAsync;
@@ -423,12 +409,9 @@ void SecStaticCode::resetValidity()
 	mGotResourceBase = false;
 	mTrust = NULL;
 	mCertChain = NULL;
-	mNotarizationChecked = false;
-	mStaplingChecked = false;
-	mNotarizationDate = NAN;
 	mRep->flush();
 	mCEReconstitutedEnts = NULL;
-	SecCEReleaseContext(&mCEQueryContext);
+	CEReleaseManagedContext(&mCEQueryContext);
 
 #if TARGET_OS_OSX
 	// we may just have updated the system database, so check again
@@ -1384,9 +1367,7 @@ void SecStaticCode::validateResources(SecCSFlags flags)
 				itemIsOnRootFS, skipRootVolumeExceptions, useRootFSPolicy, skipXattrFiles);
 
 		if (mLimitedAsync == NULL) {
-			bool runMultiThreaded = ((flags & kSecCSSingleThreaded) == kSecCSSingleThreaded) ? false :
-					(diskRep()->fd().mediumType() == kIOPropertyMediumTypeSolidStateKey);
-			mLimitedAsync = new LimitedAsync(runMultiThreaded);
+			mLimitedAsync = new LimitedAsync(!(flags & kSecCSSingleThreaded));
 		}
 
 		try {
@@ -1668,7 +1649,7 @@ CFDictionaryRef SecStaticCode::entitlements(bool check /* = true */)
 				if (!mCEQueryContext) {
 					CFRef<CFDataRef> innerData = blob->innerData();
 					secinfo("staticCode", "%p creating new CEQueryContext DER blob with length %lu", this, CFDataGetLength(innerData.get()));
-					if(!CE_OK(SecCEContextFromCFData(innerData.get() , &mCEQueryContext))) {
+					if(!CE_OK(CEManagedContextFromCFData(CECRuntime, innerData.get(), &mCEQueryContext))) {
 						mCEQueryContext = nullptr;
 						secerror("%p caused an error during CoreEntitlements parsing", this);
 						MacOSError::throwMe(errSecDecode);
@@ -2221,80 +2202,32 @@ const Requirement *SecStaticCode::defaultDesignatedRequirement()
 	}
 }
 
-bool SecStaticCode::inLoadedTrustCache()
-{
-#if !TARGET_OS_SIMULATOR
-	CFDataRef cdhash = cdHash();
-	uint64_t trustcache_result = 0;
-	if (amfi_interface_cdhash_in_trustcache(CFDataGetBytePtr(cdhash), CFDataGetLength(cdhash), &trustcache_result) == 0 && trustcache_result == 1) {
-		return true;
-	}
-#endif
-	return false;
-}
-
 unsigned int SecStaticCode::validationCategory()
 {
 	if (mValidationCategory == CS_VALIDATION_CATEGORY_INVALID) {
-		if (inLoadedTrustCache()) {
-			mValidationCategory = CS_VALIDATION_CATEGORY_PLATFORM;
-		} else {
-			CFDataRef signature = NULL;
-			try {
-				signature = this->signature();
-			} catch (...) {}; // Don't throw if this file is unsigned
-#if TARGET_OS_OSX
-			SecRequirement platformReq(platformReqData, platformReqDataLen);
-			OSStatus nullError = errSecSuccess;
-			if (this->satisfiesRequirement(platformReq.requirement(), nullError)) {
-				mValidationCategory = CS_VALIDATION_CATEGORY_PLATFORM;
-			} else
-#endif
-			if (signature == NULL || flag(kSecCodeSignatureAdhoc)) {
-				mValidationCategory = CS_VALIDATION_CATEGORY_NONE;
-			} else {
-				CoreTrustPolicyFlags policyFlags = 0;
-				bool qaCertsAllowed = SecIsInternalRelease() || SecAreQARootCertificatesEnabled();
-				int ctResult = CTVerifyAmfiCertificateChain(CFDataGetBytePtr(signature),
-															CFDataGetLength(signature),
-															qaCertsAllowed,
-															CORETRUST_DIGEST_TYPE_SHA512,
-															&policyFlags);
-				if (ctResult) {
-					// Invalid CMS
-					mValidationCategory = CS_VALIDATION_CATEGORY_NONE;
-				} else {
-					mValidationCategory = CS_VALIDATION_CATEGORY_NONE;
-#if TARGET_OS_OSX
-					if (policyFlags & CORETRUST_POLICY_MAC_PLATFORM) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_PLATFORM;
-					} else if (policyFlags & CORETRUST_POLICY_DEVELOPER_ID) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_DEVELOPER_ID;
-					} else
-#endif
-					if ((policyFlags & (CORETRUST_POLICY_IPHONE_APP_PROD |
-									    CORETRUST_POLICY_TVOS_APP_PROD |
-									    CORETRUST_POLICY_MAC_APP_STORE |
-									    CORETRUST_POLICY_XROS_APP_PROD)) ||
-						(qaCertsAllowed &&
-							   (policyFlags & (CORETRUST_POLICY_IPHONE_APP_DEV |
-											   CORETRUST_POLICY_TVOS_APP_DEV |
-											   CORETRUST_POLICY_XROS_APP_DEV)))) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_APP_STORE;
-					} else if (policyFlags & (CORETRUST_POLICY_MAC_DEVELOPER |
-											  CORETRUST_POLICY_IPHONE_DEVELOPER)) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_DEVELOPMENT;
-					} else if (policyFlags & CORETRUST_POLICY_IPHONE_DISTRIBUTION) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_ENTERPRISE;
-					} else if (policyFlags & CORETRUST_POLICY_IPHONE_VPN_PROD) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_NONE;
-					} else if (policyFlags & (CORETRUST_POLICY_TEST_FLIGHT_DEV |
-											  CORETRUST_POLICY_TEST_FLIGHT_PROD)) {
-						mValidationCategory = CS_VALIDATION_CATEGORY_TESTFLIGHT;
-					}
+		unsigned int category = CS_VALIDATION_CATEGORY_NONE;
+		if (!flag(kSecCodeSignatureAdhoc)) {
+			const struct {
+				const uint8_t *data;
+				size_t length;
+				unsigned int category;
+			} requirements[] = {
+				{ platformReqData, platformReqDataLen, CS_VALIDATION_CATEGORY_PLATFORM },
+				{ developerIDReqData, developerIDReqDataLen, CS_VALIDATION_CATEGORY_DEVELOPER_ID },
+				{ appStoreReqData, appStoreReqDataLen, CS_VALIDATION_CATEGORY_APP_STORE },
+				{ developmentReqData, developmentReqDataLen, CS_VALIDATION_CATEGORY_DEVELOPMENT },
+				{ enterpriseReqData, enterpriseReqDataLen, CS_VALIDATION_CATEGORY_ENTERPRISE },
+				{ testflightReqData, testflightReqDataLen, CS_VALIDATION_CATEGORY_TESTFLIGHT },
+			};
+			for (const auto &candidate : requirements) {
+				SecRequirement requirement(candidate.data, candidate.length);
+				if (this->satisfiesRequirement(requirement.requirement(), errSecSuccess)) {
+					category = candidate.category;
+					break;
 				}
 			}
 		}
+		mValidationCategory = category;
 	}
 	return mValidationCategory;
 }
@@ -2345,34 +2278,10 @@ bool SecStaticCode::satisfiesRequirement(const Requirement *req, OSStatus failur
 	if (CFAbsoluteTime time = this->signingTimestamp()) {
 		secureTimestamp.take(CFDateCreate(NULL, time));
 	}
-	CFRef<CFURLRef> cfpath = this->copyCanonicalPath();
-	std::string path = cfString(cfpath);
-	uint8_t platformType = 0;
-	bool isSIPProtected = false;
-	bool onAuthorizedAPFSVolume = false;
-	bool onSystemVolume = false;
-	unsigned int vc = CS_VALIDATION_CATEGORY_INVALID;
-	if (req->kind() == Requirement::lwcrForm) {
-		Universal *fat = diskRep()->mainExecutableImage();
-		if (fat) {
-			Architecture arch = fat->bestNativeArch();
-			platformType = mRep->platformType(&arch);
-		}
-#if TARGET_OS_OSX
-		isSIPProtected = rootless_check_trusted(path.c_str()) == 0 ? true : false;
-#endif
-		onAuthorizedAPFSVolume = isOnAuthAPFSVolume(path.c_str());
-		onSystemVolume = isOnRootFilesystem(path.c_str());
-		// Deciding a validationCategory for lwcr matching requires checking a exprForm requirement
-		// To avoid infinite recursion, we only provide the real validation category if
-		// we are matching a lwcrForm requirement.
-		vc = validationCategory();
-	}
 	result = req->validates(Requirement::Context(mCertChain, infoDictionary(), entitlements(),
 												 codeDirectory()->identifier(), codeDirectory(),
 												 NULL, kSecCodeSignatureNoHash, mRep->appleInternalForcePlatform(),
-												 secureTimestamp, teamID(), platformType, isSIPProtected,
-												 onAuthorizedAPFSVolume, onSystemVolume, vc),
+												 secureTimestamp, teamID()),
 							failure);
 	return result;
 }
@@ -2611,14 +2520,6 @@ CFDictionaryRef SecStaticCode::signingInformation(SecCSFlags flags)
 			if (CFRef<CFDictionaryRef> ddict = copyDiskRepInformation())
 				CFDictionaryAddValue(dict, kSecCodeInfoDiskRepInfo, ddict);
 		} catch (...) { }
-		if (mNotarizationChecked && !isnan(mNotarizationDate)) {
-			CFRef<CFDateRef> date = CFDateCreate(NULL, mNotarizationDate);
-			if (date) {
-				CFDictionaryAddValue(dict, kSecCodeInfoNotarizationDate, date.get());
-			} else {
-				secerror("Error creating date from timestamp: %f", mNotarizationDate);
-			}
-		}
 		if (this->codeDirectory()) {
 			uint32_t version = this->codeDirectory()->version;
 			CFDictionaryAddValue(dict, kSecCodeInfoSignatureVersion, CFTempNumber(version));
@@ -2741,25 +2642,6 @@ void SecStaticCode::CollectingContext::throwMe()
 void SecStaticCode::staticValidate(SecCSFlags flags, const SecRequirement *req)
 {
 	setValidationFlags(flags);
-
-#if TARGET_OS_OSX
-	if (!mStaplingChecked) {
-		mRep->registerStapledTicket();
-		mStaplingChecked = true;
-	}
-
-	if (isFlagSet(mFlags, kSecCSForceOnlineNotarizationCheck) && !validationCannotUseNetwork()) {
-		if (!mNotarizationChecked) {
-			if (this->cdHash()) {
-				bool is_revoked = checkNotarizationServiceForRevocation(this->cdHash(), (SecCSDigestAlgorithm)this->hashAlgorithm(), &mNotarizationDate);
-				if (is_revoked) {
-					MacOSError::throwMe(errSecCSRevokedNotarization);
-				}
-			}
-			mNotarizationChecked = true;
-		}
-	}
-#endif // TARGET_OS_OSX
 
 	// initialize progress/cancellation state
 	if (flags & kSecCSReportProgress) {

@@ -26,9 +26,16 @@
 //
 
 #include "reqinterp.h"
-#include "port.h"
-#include "csutilities.h"
+#include "codesigning_dtrace.h"
+#include <Security/SecTrustSettingsPriv.h>
+#include <Security/SecCertificatePriv.h>
+#include <security_utilities/memutils.h>
 #include <security_utilities/logging.h>
+#include <libDER/oids.h>
+#include "csutilities.h"
+#include "notarization.h"
+#include "legacydevid.h"
+#include "container.h"
 
 namespace Security {
 namespace CodeSigning {
@@ -75,8 +82,6 @@ static CFStringRef appleIntermediateCN = CFSTR("Apple Code Signing Certification
 static CFStringRef appleIntermediateO = CFSTR("Apple Inc.");
 static const uint8_t macOSSWSigningMarker[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x63, 0x64, 0x06, 22 }; // macOS Software Signing leaf certificate marker
 const CSSM_DATA macOSSWSigningMarkerOID = { sizeof(macOSSWSigningMarker), (uint8_t*)macOSSWSigningMarker };
-static const uint8_t macOSSWSigningQAMarker[] = { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x63, 0x64, 0x06, 22, 1 }; // ProdQA macOS Software Signing leaf certificate marker
-const CSSM_DATA macOSSWSigningQAMarkerOID = { sizeof(macOSSWSigningQAMarker), (uint8_t*)macOSSWSigningQAMarker };
 
 //
 // Main interpreter function.
@@ -100,7 +105,7 @@ bool Requirement::Interpreter::eval(int depth)
 	case opTrue:
 		return true;
 	case opIdent:
-		return getString() == mContext->identifier;
+		return mContext->directory && getString() == mContext->directory->identifier();
 	case opAppleAnchor:
 		return appleSigned();
 	case opAppleGenericAnchor:
@@ -128,10 +133,12 @@ bool Requirement::Interpreter::eval(int depth)
 			return left || right;
 		}
 	case opCDHash:
-		{
+		if (mContext->directory) {
+			CFRef<CFDataRef> cdhash = mContext->directory->cdhash();
 			CFRef<CFDataRef> required = getHash();
-			return mContext->cdhash && CFEqual(mContext->cdhash, required);
-		}
+			return CFEqual(cdhash, required);
+		} else
+			return false;
 	case opNot:
 		return !eval(depth);
 	case opInfoKeyField:
@@ -187,17 +194,15 @@ bool Requirement::Interpreter::eval(int depth)
 	case opPlatform:
 		{
 			int32_t targetPlatform = get<int32_t>();
-			return mContext->cdhash && mContext->platformType == targetPlatform;
+			return mContext->directory && mContext->directory->platform == targetPlatform;
 		}
 	case opNotarized:
 		{
-			if (mContext->cdhash || mContext->packageChecksum) MacOSError::throwMe(errSecCSUnimplemented);
-			return false;
+			return isNotarized(mContext);
 		}
 	case opLegacyDevID:
 		{
-			if (mContext->cdhash || mContext->packageChecksum) MacOSError::throwMe(errSecCSUnimplemented);
-			return false;
+			return meetsDeveloperIDLegacyAllowedPolicy(mContext);
 		}
 	default:
 		// opcode not recognized - handle generically if possible, fail otherwise
@@ -356,143 +361,9 @@ bool Requirement::Interpreter::appleAnchored()
 	return false;
 }
 
-static CFStringRef kAMFINVRAMTrustedKeys = CFSTR("AMFITrustedKeys");
-
-#if !defined(SECURITY_REQUIREMENTS_ONLY)
-CFArrayRef Requirement::Interpreter::getAdditionalTrustedAnchors()
-{
-    __block CFRef<CFMutableArrayRef> keys = makeCFMutableArray(0);
-
-    try {
-        io_registry_entry_t entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/options");
-        if (entry == IO_OBJECT_NULL)
-            return NULL;
-
-        CFRef<CFDataRef> configData = (CFDataRef)IORegistryEntryCreateCFProperty(entry, kAMFINVRAMTrustedKeys, kCFAllocatorDefault, 0);
-        IOObjectRelease(entry);
-        if (!configData)
-            return NULL;
-
-        CFRef<CFDictionaryRef> configDict = CFDictionaryRef(IOCFUnserializeWithSize((const char *)CFDataGetBytePtr(configData),
-                                                                                    (size_t)CFDataGetLength(configData),
-                                                                                    kCFAllocatorDefault, 0, NULL));
-        if (!configDict)
-            return NULL;
-
-        CFArrayRef trustedKeys = CFArrayRef(CFDictionaryGetValue(configDict, CFSTR("trustedKeys")));
-        if (!trustedKeys && CFGetTypeID(trustedKeys) != CFArrayGetTypeID())
-            return NULL;
-
-        cfArrayApplyBlock(trustedKeys, ^(const void *value) {
-            CFDictionaryRef key = CFDictionaryRef(value);
-            if (!key && CFGetTypeID(key) != CFDictionaryGetTypeID())
-                return;
-
-            CFDataRef hash = CFDataRef(CFDictionaryGetValue(key, CFSTR("certDigest")));
-            if (!hash && CFGetTypeID(hash) != CFDataGetTypeID())
-                return;
-            CFArrayAppendValue(keys, hash);
-        });
-
-    } catch (...) {
-    }
-
-    if (CFArrayGetCount(keys) == 0)
-        return NULL;
-
-    return keys.yield();
-}
-
-bool Requirement::Interpreter::appleLocalAnchored()
-{
-	static CFArrayRef additionalTrustedCertificates = NULL;
-
-    if (csr_check(CSR_ALLOW_APPLE_INTERNAL)) {
-        return false;
-    }
-
-    if (mContext->forcePlatform) {
-        return true;
-    }
-
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        additionalTrustedCertificates = getAdditionalTrustedAnchors();
-    });
-
-    if (additionalTrustedCertificates == NULL)
-        return false;
-
-    CFRef<CFDataRef> hash = SecCertificateCopySHA256Digest(mContext->cert(leafCert));
-    if (!hash)
-        return false;
-
-    if (CFArrayContainsValue(additionalTrustedCertificates, CFRangeMake(0, CFArrayGetCount(additionalTrustedCertificates)), hash))
-        return true;
-
-    return false;
-}
-
-#if WAITING_FOR_LIB_AMFI_INTERFACE
-// These bits are here until we get get a new build alias for libamfi-interface.
-
-#define MAC_AMFI_POLICY_NAME "AMFI"
-
-#define AMFI_SYSCALL_CDHASH_IN_TRUSTCACHE  95
-
-typedef struct amfi_cdhash_in_trustcache_ {
-    uint8_t cdhash[20];
-    uint64_t result;
-} amfi_cdhash_in_trustcache_t;
-
-static int
-__amfi_interface_cdhash_in_trustcache(const uint8_t cdhash[], uint64_t* trustcache_result)
-{
-    amfi_cdhash_in_trustcache_t args;
-    static_assert(AMFI_INTF_CD_HASH_LEN == sizeof(args.cdhash), "Error: cdhash length mismatch");
-    int err;
-    memcpy(args.cdhash, cdhash, sizeof(args.cdhash));
-    args.result = 0;
-    err = __mac_syscall(MAC_AMFI_POLICY_NAME, AMFI_SYSCALL_CDHASH_IN_TRUSTCACHE, &args);
-    if (err) {
-        err = errno;
-    }
-    *trustcache_result = args.result;
-    return err;
-}
-
-static int
-amfi_interface_cdhash_in_trustcache(const uint8_t cdhash[], size_t cdhash_len, uint64_t* trustcache_result)
-{
-    int err = EINVAL;
-
-    if (cdhash == nullptr || cdhash_len != AMFI_INTF_CD_HASH_LEN || trustcache_result == nullptr) {
-        goto lb_end;
-    }
-    *trustcache_result = 0;
-
-    err = __amfi_interface_cdhash_in_trustcache(cdhash, trustcache_result);
-
-lb_end:
-    return err;
-}
-#endif
-
-bool Requirement::Interpreter::inTrustCache()
-{
-    uint64_t result = 0;
-    CFRef<CFDataRef> cdhashRef = mContext->directory->cdhash(true);
-    const uint8_t *cdhash = CFDataGetBytePtr(cdhashRef);
-    size_t cdhash_len = CFDataGetLength(cdhashRef);
-    int err = amfi_interface_cdhash_in_trustcache(cdhash, cdhash_len, &result);
-    return (err == 0) && (result != 0);
-}
-
-#endif
-
 bool Requirement::Interpreter::appleSigned()
 {
-    if (appleAnchored()) {
+	if (appleAnchored()) {
 		SecCertificateRef leaf = mContext->cert(leafCert);
 		SecCertificateRef intermed = mContext->cert(-2); // first intermediate
 		if (intermed && leaf) {
@@ -503,11 +374,10 @@ bool Requirement::Interpreter::appleSigned()
 				if (certificateHasField(leaf, macOSSWSigningMarkerOID)) {
 					return true;
 				}
-
 			}
 		}
-    }
-    return false;
+	}
+	return false;
 }
 
 
@@ -577,52 +447,7 @@ bool Requirement::Interpreter::trustedCert(int slot)
 //
 SecTrustSettingsResult Requirement::Interpreter::trustSetting(SecCertificateRef cert, bool isAnchor)
 {
-#if !defined(SECURITY_REQUIREMENTS_ONLY)
-    // XXX: Not supported on embedded yet due to lack of supporting API
-#if TARGET_OS_OSX
-	// the SPI input is the uppercase hex form of the SHA-1 of the certificate...
-	assert(cert);
-	SHA1::Digest digest;
-	hashOfCertificate(cert, digest);
-	string Certhex = CssmData(digest, sizeof(digest)).toHex();
-	for (string::iterator it = Certhex.begin(); it != Certhex.end(); ++it)
-		if (islower(*it))
-			*it = toupper(*it);
-	
-	// call Trust Settings and see what it finds
-	SecTrustSettingsDomain domain;
-	SecTrustSettingsResult result;
-	CSSM_RETURN *errors = NULL;
-	uint32 errorCount = 0;
-	bool foundMatch, foundAny;
-	switch (OSStatus rc = SecTrustSettingsEvaluateCert(
-		CFTempString(Certhex),					// settings index
-		&CSSMOID_APPLE_TP_CODE_SIGNING,			// standard code signing policy
-		NULL, 0,								// policy string (unused)
-		kSecTrustSettingsKeyUseAny,				// no restriction on key usage @@@
-		isAnchor,								// consult system default anchor set
-
-		&domain,								// domain of found setting
-		&errors, &errorCount,					// error set and maximum count
-		&result,								// the actual setting
-		&foundMatch, &foundAny					// optimization hints (not used)
-		)) {
-	case errSecSuccess:
-		::free(errors);
-		if (foundMatch)
-			return result;
-		else
-			return kSecTrustSettingsResultUnspecified;
-	default:
-		::free(errors);
-		MacOSError::throwMe(rc);
-	}
-#else
-    return kSecTrustSettingsResultUnspecified;
-#endif
-#else
-    return requirementTrustSetting(cert, isAnchor);
-#endif
+	return requirementTrustSetting(cert, isAnchor);
 }
 
 
@@ -783,7 +608,8 @@ bool Fragments::evalNamed(const char *type, const std::string &name, const Requi
 
 CFDataRef Fragments::fragment(const char *type, const std::string &name)
 {
-	if (!mMyBundle) MacOSError::throwMe(errSecCSUnimplemented);
+	if (!mMyBundle)
+		MacOSError::throwMe(errSecCSUnimplemented);
 	string key = name + "!!" + type;	// compound key
 	StLock<Mutex> _(mLock);				// lock for cache access
 	FragMap::const_iterator it = mFragments.find(key);
@@ -795,7 +621,7 @@ CFDataRef Fragments::fragment(const char *type, const std::string &name)
 				if (req->validateBlob(CFDataGetLength(data)))	// looks like a Requirement...
 					fragData = data;			// ... so accept it
 				else
-					secnotice("csinterp", "Invalid sub-requirement at %@", fragURL.get());
+					Syslog::warning("Invalid sub-requirement at %s", cfString(fragURL).c_str());
 			}
 		if (CODESIGN_EVAL_REQINT_FRAGMENT_LOAD_ENABLED())
 			CODESIGN_EVAL_REQINT_FRAGMENT_LOAD(type, name.c_str(), fragData ? CFDataGetBytePtr(fragData) : NULL);

@@ -195,7 +195,6 @@ public:
 	const Requirement *defaultDesignatedRequirement();		// newly allocated (caller owns)
 
 	unsigned int validationCategory();
-	bool inLoadedTrustCache();
 	CFDictionaryRef defaultDesignatedLightWeightCodeRequirement();
 	
 	void validateRequirements(SecRequirementType type, SecStaticCode *target,
@@ -314,9 +313,6 @@ private:
 	LimitedAsync *mLimitedAsync;		// limited async workers for verification
 
 	SecCSFlags mFlags;					// flags from creation
-	bool mNotarizationChecked;			// ensure notarization check only performed once
-	bool mStaplingChecked;				// ensure stapling check only performed once
-	double mNotarizationDate;			// the notarization ticket's date, if online check failed
 	bool mNetworkEnabledByDefault;		// whether this code object uses the network by default
 
 	// signature verification outcome (mTrust == NULL => not done yet)

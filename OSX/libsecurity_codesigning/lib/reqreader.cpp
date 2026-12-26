@@ -25,6 +25,7 @@
 // reqreader - Requirement language (exprOp) reader/scanner
 //
 #include "reqreader.h"
+#include <Security/SecTrustSettingsPriv.h>
 #include <security_utilities/memutils.h>
 
 #if TARGET_OS_OSX

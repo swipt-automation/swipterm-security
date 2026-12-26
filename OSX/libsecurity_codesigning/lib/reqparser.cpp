@@ -27,45 +27,10 @@
 #include "reqparser.h"
 #include "antlrplugin.h"
 #include "cserror.h"
-#include "codesigning_dtrace.h"
 #include <CoreFoundation/CoreFoundation.h>
-#include <security_utilities/osxcode.h>
-#include <security_utilities/logging.h>
-#include <Security/SecFramework.h>
 
 namespace Security {
 namespace CodeSigning {
-
-
-struct PluginHost {
-	PluginHost();
-	RefPointer<LoadableBundle> plugin;
-	AntlrPlugin *antlr;
-};
-
-ModuleNexus<PluginHost> plugin;
-
-
-//
-// The PluginHost constructor runs under the protection of ModuleNexus's constructor,
-// so it doesn't have to worry about thread safety and such.
-//
-PluginHost::PluginHost()
-{
-	if (CFBundleRef securityFramework = SecFrameworkGetBundle())
-		if (CFRef<CFURLRef> plugins = CFBundleCopyBuiltInPlugInsURL(securityFramework))
-			if (CFRef<CFURLRef> pluginURL = makeCFURL("csparser.bundle", true, plugins)) {
-				plugin = new LoadableBundle(cfString(pluginURL).c_str());
-				plugin->load();
-				CODESIGN_LOAD_ANTLR();
-				antlr = reinterpret_cast<FindAntlrPlugin *>(plugin->lookupSymbol(FINDANTLRPLUGIN))();
-				return;
-			}
-				
-	// can't load plugin - fail
-    Syslog::warning("code signing problem: unable to load csparser plug-in");
-	MacOSError::throwMe(errSecCSInternalError);
-}
 
 
 //
@@ -76,7 +41,7 @@ template <class Result, class Source>
 const Result *parse(Source source, const Result *(*AntlrPlugin::*func)(Source, string &))
 {
 	string errors;
-	if (const Result *result = (plugin().antlr->*func)(source, errors))
+	if (const Result *result = (findAntlrPlugin()->*func)(source, errors))
 		return result;
 	else
 		CSError::throwMe(errSecCSReqInvalid, kSecCFErrorRequirementSyntax, CFTempString(errors));		

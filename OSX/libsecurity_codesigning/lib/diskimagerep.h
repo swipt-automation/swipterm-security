@@ -53,7 +53,6 @@ public:
 	void prepareForSigning(SigningContext& state);
 	
 	static bool candidate(UnixPlusPlus::FileDesc &fd);
-	void registerStapledTicket();
 	CFDataRef copyStapledTicket();
 
 public:

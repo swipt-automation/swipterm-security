@@ -88,7 +88,6 @@ protected:
 	bool verifyAnchor(SecCertificateRef cert, const unsigned char *digest);
 	bool appleSigned();
 	bool appleAnchored();
-	bool inTrustCache();
 
 	bool trustedCerts();
 	bool trustedCert(int slot);
@@ -96,8 +95,6 @@ protected:
 	static SecTrustSettingsResult trustSetting(SecCertificateRef cert, bool isAnchor);
 	
 private:
-    CFArrayRef getAdditionalTrustedAnchors();
-    bool appleLocalAnchored();
 	const Context * const mContext;
 };
 

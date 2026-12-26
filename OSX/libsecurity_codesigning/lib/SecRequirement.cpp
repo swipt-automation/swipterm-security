@@ -24,15 +24,18 @@
 //
 // SecRequirement - API frame for SecRequirement objects
 //
-#include "port.h"
-#include "reqinterp.h"
+#include "cs.h"
+#include "Requirements.h"
+#include "reqparser.h"
+#include "reqmaker.h"
 #include "reqdumper.h"
-#include "SecRequirementPriv.h"
+#include <Security/SecCertificatePriv.h>
+#include <security_utilities/cfutilities.h>
+#import "LWCRHelper.h"
 
 using namespace CodeSigning;
 
 
-#if !defined(SECURITY_REQUIREMENTS_ONLY)
 //
 // CF-standard type code function
 //
@@ -144,36 +147,24 @@ OSStatus SecRequirementCopyData(SecRequirementRef requirementRef, SecCSFlags fla
 }
 
 
-#endif
-static const Requirement *readRequirement(SecRequirementRef reference, CFRef<CFDataRef> &data)
-{
-	MacOSError::check(SecRequirementCopyData(reference, 0, &data.aref()));
-	const Requirement *req = reinterpret_cast<const Requirement *>(CFDataGetBytePtr(data));
-	if (CFDataGetLength(data) < sizeof(Requirement) || !req->validateBlob(CFDataGetLength(data)))
-		MacOSError::throwMe(errSecCSReqInvalid);
-	return req;
-}
-
-#pragma GCC visibility push(default)
 //
 // Generate source form for a SecRequirement (decompile/disassemble)
 //
 OSStatus SecRequirementCopyString(SecRequirementRef requirementRef, SecCSFlags flags,
 	CFStringRef *text)
-try {
+{
+	BEGIN_CSAPI
 	
-	if (flags) return errSecCSInvalidFlags;
-	if (!requirementRef || !text) return errSecCSObjectRequired;
-	CFRef<CFDataRef> data;
-	const Requirement *req = readRequirement(requirementRef, data);
+	const Requirement *req = SecRequirement::required(requirementRef)->requirement();
+	checkFlags(flags);
+	CodeSigning::Required(text);
 	*text = makeCFString(Dumper::dump(req));
-	return errSecSuccess;
-} catch (const CommonError &e) {
-	return e.osStatus();
-} catch (...) {
-	return errSecCSInternalError;
+
+	END_CSAPI
 }
 
+
+//
 CFStringRef kSecRequirementKeyInfoPlist = CFSTR("requirement:eval:info");
 CFStringRef kSecRequirementKeyEntitlements = CFSTR("requirement:eval:entitlements");
 CFStringRef kSecRequirementKeyIdentifier = CFSTR("requirement:eval:identifier");
@@ -185,11 +176,12 @@ CFStringRef kSecRequirementKeyTeamIdentifier = CFSTR("requirement:eval:team_iden
 OSStatus SecRequirementEvaluate(SecRequirementRef requirementRef,
 	CFArrayRef certificateChain, CFDictionaryRef context,
 	SecCSFlags flags)
-try {
-	if (flags) return errSecCSInvalidFlags;
-	if (!requirementRef || !certificateChain) return errSecCSObjectRequired;
-	CFRef<CFDataRef> data;
-	const Requirement *req = readRequirement(requirementRef, data);
+{
+	BEGIN_CSAPI
+
+	const Requirement *req = SecRequirement::required(requirementRef)->requirement();
+	checkFlags(flags);
+	CodeSigning::Required(certificateChain);
 
 	SecCSDigestAlgorithm checksumAlgorithm = kSecCodeSignatureNoHash;
 	if (context) {
@@ -217,22 +209,12 @@ try {
 		context ? CFDateRef(CFDictionaryGetValue(context, kSecRequirementKeySecureTimestamp)) : NULL,
 		teamID
 	);
-	if (context) {
-		ctx.cdhash = CFDataRef(CFDictionaryGetValue(context, kSecCodeInfoUnique));
-		if (CFTypeRef platform = CFDictionaryGetValue(context, kSecCodeInfoPlatformIdentifier))
-			ctx.platformType = cfNumber<uint32_t>(CFNumberRef(platform));
-	}
 	req->validate(ctx);
 	
-	return errSecSuccess;
-} catch (const CommonError &e) {
-	return e.osStatus();
-} catch (...) {
-	return errSecCSInternalError;
+	END_CSAPI
 }
-#pragma GCC visibility pop
 
-#if !defined(SECURITY_REQUIREMENTS_ONLY)
+
 //
 // Assemble a requirement set (as a CFData) from a dictionary of requirement objects.
 // An empty set is allowed.
@@ -331,23 +313,7 @@ OSStatus SecRequirementsCreateWithString(CFStringRef text, SecCSFlags flags,
 OSStatus SecRequirementCreateWithLightweightCodeRequirementData(CFDataRef lwcrData, SecCSFlags flags,
 														        SecRequirementRef *result, CFErrorRef* errors)
 {
-	BEGIN_CSAPI
-#if TARGET_OS_SIMULATOR
 	return errSecCSUnimplemented;
-#else
-	checkFlags(flags);
-	
-	if (lwcrData == NULL || result == NULL) {
-		return errSecCSObjectRequired;
-	}
-	Requirement::Maker maker(Requirement::Kind::lwcrForm);
-	const void* dataPtr = CFDataGetBytePtr(lwcrData);
-	size_t dataLen = CFDataGetLength(lwcrData);
-	validateLightweightCodeRequirementData(lwcrData);
-	maker.putData(dataPtr, dataLen);
-	*result = (new SecRequirement(maker(), true))->handle();
-#endif
-	END_CSAPI_ERRORS
 }
 	
 //
@@ -374,5 +340,3 @@ OSStatus SecRequirementsCopyString(CFTypeRef input, SecCSFlags flags, CFStringRe
 
 	END_CSAPI
 }
-
-#endif

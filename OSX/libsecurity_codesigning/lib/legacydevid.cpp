@@ -22,7 +22,6 @@
  */
 
 #include "legacydevid.h"
-#include "SecAssessment.h"
 #include "requirement.h"
 
 #include <Security/SecCertificatePriv.h>
@@ -72,11 +71,8 @@ copyCutOffDate(const CFStringRef key, CFAbsoluteTime defaultCutoff)
 bool
 meetsDeveloperIDLegacyAllowedPolicy(const Requirement::Context *context)
 {
-    CFRef<CFDataRef> cd;
     CFRef<CFErrorRef> error;
-    CFRef<CFStringRef> teamID;
     bool meets_legacy_policy = false;
-    SecCSDigestAlgorithm hashType = kSecCodeSignatureNoHash;
     SecCertificateRef cert = NULL;
     CFAbsoluteTime accountCreationTime = 0.0;
 
@@ -132,37 +128,8 @@ meetsDeveloperIDLegacyAllowedPolicy(const Requirement::Context *context)
         }
     }
 
-    if (!meets_legacy_policy) {
-        // Just check against the legacy lists, both by hash and team ID.
-        if (context->directory) {
-            cd.take(context->directory->cdhash());
-            hashType = (SecCSDigestAlgorithm)context->directory->hashType;
-        } else if (context->packageChecksum) {
-            cd = context->packageChecksum;
-            hashType = context->packageAlgorithm;
-        }
-
-        if (cd.get() == NULL) {
-            // No cdhash means we can't check the legacy lists
-            meets_legacy_policy = false;
-            goto lb_exit;
-        }
-
-        if (context->teamIdentifier) {
-            teamID.take(CFStringCreateWithCString(kCFAllocatorDefault, context->teamIdentifier, kCFStringEncodingUTF8));
-        }
-
-        secnotice("legacy_list", "checking the legacy list for %d, %@, %@", hashType, cd.get(), teamID.get());
-    #if TARGET_OS_OSX
-        if (SecAssessmentLegacyCheck(cd, hashType, teamID, &error.aref())) {
-            meets_legacy_policy = true;
-        } else {
-            meets_legacy_policy = false;
-            if (error.get() != NULL) {
-                secerror("Error checking with notarization daemon: %ld", CFErrorGetCode(error));
-            }
-        }
-    #endif
+    if (!meets_legacy_policy && (context->directory || context->packageChecksum)) {
+        MacOSError::throwMe(errSecCSUnimplemented);
     }
 lb_exit:
     secnotice("legacy_list", "meetsDeveloperIDLegacyAllowedPolicy = %d", meets_legacy_policy);

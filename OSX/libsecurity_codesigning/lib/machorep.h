@@ -74,7 +74,6 @@ public:
 	void flush();		// flush cache
 
 	static bool candidate(UnixPlusPlus::FileDesc &fd);
-	void registerStapledTicket();
 	CFDataRef copyStapledTicket();
 	
 public:

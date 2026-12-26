@@ -89,7 +89,6 @@ public:
 #if TARGET_OS_OSX
 	IFDUMP(void dump() const);
 #endif
-	CFDataRef createlwcrFormData() const;
 private:
 	Endian<uint32_t> mKind;			// expression kind
 };
@@ -115,7 +114,6 @@ public:
 			secureTimestamp(secure_timestamp), teamIdentifier(teamID),platformType(platformType),isSIPProtected(isSIPProtected),
 			onAuthorizedAuthAPFSVolume(onAuthorizedAuthAPFSVolume), onSystemVolume(onSystemVolume), validationCategory(validationCategory) { }
 
-	CFDataRef cdhash = NULL;
 	CFArrayRef certs;								// certificate chain
 	CFDictionaryRef info;							// Info.plist
 	CFDictionaryRef entitlements;					// entitlement plist

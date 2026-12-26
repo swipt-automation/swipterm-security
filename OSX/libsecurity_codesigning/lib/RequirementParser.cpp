@@ -7,8 +7,8 @@
 #include "requirement.h"
 #include "reqmaker.h"
 #include "csutilities.h"
-#include <libDER/DERItem.h>
-#define ASN1_GENERALIZED_TIME SEC_ASN1_GENERALIZED_TIME
+#include <libDER/libDER.h>
+#include <libDER/asn1Types.h>
 #include <security_utilities/cfutilities.h>
 #include <security_utilities/hashing.h>
 #include <security_cdsa_utilities/cssmdata.h>	// OID coding

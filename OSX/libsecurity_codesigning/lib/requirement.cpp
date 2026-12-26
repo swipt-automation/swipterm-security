@@ -26,7 +26,7 @@
 //
 #include "requirement.h"
 #include "reqinterp.h"
-#include "port.h"
+#include "codesigning_dtrace.h"
 #include <security_utilities/errors.h>
 #include <security_utilities/unix++.h>
 #include <security_utilities/logging.h>
@@ -76,37 +76,11 @@ bool Requirement::validates(const Requirement::Context &ctx, OSStatus failure /*
 			CODESIGN_EVAL_REQINT_END(this, failure);
 			return false;
 		}
-#if !defined(SECURITY_REQUIREMENTS_ONLY) && !TARGET_OS_SIMULATOR
-	case lwcrForm: {
-		CFRef<CFDataRef> lwcr = createlwcrFormData();
-		if (evaluateLightweightCodeRequirement(ctx, lwcr)) {
-			CODESIGN_EVAL_REQINT_END(this, 0);
-			return true;
-		} else {
-			CODESIGN_EVAL_REQINT_END(this, failure);
-			return false;
-		}
-	}
-#endif
 	default:
 		CODESIGN_EVAL_REQINT_END(this, errSecCSReqUnsupported);
 		MacOSError::throwMe(errSecCSReqUnsupported);
 	}
 }
-
-CFDataRef Requirement::createlwcrFormData() const
-{
-	if (kind() == lwcrForm) {
-		Requirement::Reader reader(this);
-		const UInt8* data = NULL;
-		size_t length = 0;
-		reader.getData(data, length);
-		return CFDataCreate(NULL, data, length);
-	} else {
-		MacOSError::throwMe(errSecCSReqInvalid);
-	}
-}
-
 
 //
 // Retrieve one certificate from the cert chain.

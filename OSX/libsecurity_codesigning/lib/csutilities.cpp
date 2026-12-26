@@ -26,9 +26,24 @@
 //
 
 #include "csutilities.h"
-#include "port.h"
+#include <libDER/asn1Types.h>
+#include <libDER/oids.h>
 #include <security_asn1/SecAsn1Coder.h>
 #include <security_asn1/SecAsn1Templates.h>
+#include <Security/SecCertificatePriv.h>
+#include <Security/SecCertificate.h>
+#include <Security/SecPolicyPriv.h>
+#include <Security/SecTrustPriv.h>
+#include "requirement.h"
+#include <security_utilities/hashing.h>
+#include <security_utilities/debugging.h>
+#include <security_utilities/errors.h>
+#include <sys/mount.h>
+#include <sys/utsname.h>
+#include <errno.h>
+#include <sys/attr.h>
+#include <sys/xattr.h>
+#include <libgen.h>
 
 extern "C" {
 
@@ -199,7 +214,6 @@ out:
 //
 // Copyfile
 //
-#if !defined(SECURITY_REQUIREMENTS_ONLY)
 Copyfile::Copyfile()
 {
 	if (!(mState = copyfile_state_alloc()))
@@ -315,16 +329,6 @@ bool isOnRootFilesystem(const char *path)
 		return false;
 	}
 	return ((sfb.f_flags & MNT_ROOTFS) == MNT_ROOTFS);
-}
-
-bool isOnAuthAPFSVolume(const char* path)
-{
-	int fd = openat_authenticated_np(AT_FDCWD, path, O_RDONLY, AUTH_OPEN_NOAUTHFD);
-	if (fd == -1) {
-		return false;
-	}
-	close(fd);
-	return true;
 }
 
 bool pathExists(const char *path)
@@ -600,6 +604,5 @@ bool iterateLargestSubpaths(string path, bool (^pathHandler)(string))
 }
 
 
-#endif
 } // end namespace CodeSigning
 } // end namespace Security

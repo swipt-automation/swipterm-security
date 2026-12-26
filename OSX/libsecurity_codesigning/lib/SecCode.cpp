@@ -270,7 +270,7 @@ OSStatus SecCodeCheckValidityWithErrors(SecCodeRef codeRef, SecCSFlags flags,
 	code->checkValidity(flags);
 	if (const SecRequirement *req = SecRequirement::optional(requirementRef)) {
 		if (flags & kSecCSMatchGuestRequirementInKernel) {
-			code->host()->guestMatchesLightweightCodeRequirement(code, req->requirement());
+			MacOSError::throwMe(errSecCSUnimplemented);
 		} else {
 			code->staticCode()->validateRequirement(req->requirement(), errSecCSReqFailed);
 		}

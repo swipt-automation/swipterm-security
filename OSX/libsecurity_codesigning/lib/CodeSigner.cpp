@@ -291,8 +291,6 @@ SecCodeSigner::Parser::Parser(SecCodeSigner &state, CFDictionaryRef parameters)
 	
 	state.mSDKRoot = get<CFURLRef>(kSecCodeSignerSDKRoot);
 	
-	state.mPreserveAFSC = getBool(kSecCodeSignerPreserveAFSC);
-	
 	if (state.mOpFlags & kSecCSEditSignature) {
 		return;
 		/* Everything below this point is irrelevant for
@@ -327,7 +325,8 @@ SecCodeSigner::Parser::Parser(SecCodeSigner &state, CFDictionaryRef parameters)
 	if (CFNumberRef cmsSize = get<CFNumberRef>(CFSTR("cmssize"))) {
 		state.mCMSSize = cfNumber<size_t>(cmsSize);
 	} else {
-		state.mCMSSize = 18000;	// big enough for now, not forever.
+		// big enough for now, not forever.
+		state.mCMSSize = state.mSigner && CFEqual(state.mSigner, kCFNull) ? sizeof(BlobCore) : 18000;
 	}
 
 	// metadata preservation options

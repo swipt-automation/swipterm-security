@@ -33,10 +33,6 @@
 #include <sys/dirent.h>
 #include <sys/xattr.h>
 #include <cstdarg>
-#include <IOKit/IOKitLib.h>
-#include <IOKit/IOKitKeys.h>
-#include <IOKit/IOBSD.h>
-#include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 
 
 namespace Security {
@@ -503,46 +499,6 @@ AutoFileDesc& AutoFileDesc::operator=(AutoFileDesc&& rhs)
     mAtEnd = rhs.mAtEnd;
     return *this;
 }
-
-//
-// Device characteristics
-//
-static CFDictionaryRef CF_RETURNS_RETAINED deviceCharacteristics(FileDesc &fd)
-{
-	// get device name
-	FileDesc::UnixStat st;
-	fd.fstat(st);
-	CFTemp<CFDictionaryRef> matching("{%s=%d,%s=%d}",
-		kIOBSDMajorKey, major(st.st_dev),
-		kIOBSDMinorKey, minor(st.st_dev)
-	);
-	// IOServiceGetMatchingService CONSUMES its dictionary argument(!)
-	io_registry_entry_t entry = IOServiceGetMatchingService(kIOMainPortDefault, matching.yield());
-	if (entry != IO_OBJECT_NULL) {
-		// get device characteristics
-		CFDictionaryRef characteristics = (CFDictionaryRef)IORegistryEntrySearchCFProperty(entry,
-			kIOServicePlane,
-			CFSTR(kIOPropertyDeviceCharacteristicsKey),
-			NULL,
-			kIORegistryIterateRecursively | kIORegistryIterateParents);
-		IOObjectRelease(entry);
-		return characteristics;
-	}
-
-	return NULL;	// unable to get device characteristics
-}
-
-std::string FileDesc::mediumType()
-{
-	CFRef<CFDictionaryRef> characteristics = deviceCharacteristics(*this);
-	if (characteristics) {
-		CFStringRef mediumType = (CFStringRef)CFDictionaryGetValue(characteristics, CFSTR(kIOPropertyMediumTypeKey));
-		if (mediumType)
-			return cfString(mediumType);
-	}
-	return string();
-}
-
 
 //
 // Signals and signal masks

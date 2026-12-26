@@ -30,14 +30,6 @@
 #include "diskrep.h"
 #include "machorep.h"
 
-#include <sys/cdefs.h>
-
-#if TARGET_OS_OSX
-__BEGIN_DECLS
-#include <AppleFSCompression/AppleFSCompression.h>
-__END_DECLS
-#endif
-
 namespace Security {
 namespace CodeSigning {
 
@@ -93,7 +85,6 @@ public:
 	void strictValidateStructure(const CodeDirectory* cd, const ToleratedErrors& tolerated, SecCSFlags flags);
 	CFArrayRef allowedResourceOmissions();
 
-	void registerStapledTicket();
 	CFDataRef copyStapledTicket();
 
 	bool appleInternalForcePlatform() const {return forcePlatform;};

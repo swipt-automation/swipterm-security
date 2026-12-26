@@ -25,7 +25,6 @@
 // signer - Signing operation supervisor and controller
 //
 #include "bundlediskrep.h"
-#include "der_plist.h"
 #include "signer.h"
 #include "resources.h"
 #include "remotesigner.h"
@@ -45,7 +44,6 @@
 #include <security_utilities/unixchild.h>
 #include <security_utilities/cfmunge.h>
 #include <security_utilities/dispatch.h>
-#include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <CoreEntitlements/CoreEntitlements.h>
 #include <CoreEntitlements/FoundationUtils.h>
 
@@ -111,10 +109,6 @@ void SecCodeSigner::Signer::remove(SecCSFlags flags)
 	}
 
 	rep = code->diskRep();
-
-	if (state.mPreserveAFSC) {
-		rep->writer()->setPreserveAFSC(state.mPreserveAFSC);
-	}
 
 	if (Universal *fat = state.mNoMachO ? NULL : rep->mainExecutableImage()) {
 		// architecture-sensitive removal
@@ -202,6 +196,7 @@ void SecCodeSigner::Signer::prepare(SecCSFlags flags)
 		ref.retain();
 	}
 	if ((inherit & kSecCodeSignerPreserveLaunchConstraints) &&
+		launchConstraints.size() >= 3 &&
 		!launchConstraints[0] &&
 		!launchConstraints[1] &&
 		!launchConstraints[2]) {
@@ -466,11 +461,7 @@ void SecCodeSigner::Signer::buildResources(std::string root, std::string relBase
 	assert(rules);
 
 	if (this->state.mLimitedAsync == NULL) {
-		if (signingFlags() & kSecCSSingleThreadedSigning) {
-			this->state.mLimitedAsync = new LimitedAsync(false);
-		} else {
-			this->state.mLimitedAsync = new LimitedAsync(rep->fd().mediumType() == kIOPropertyMediumTypeSolidStateKey);
-		}
+		this->state.mLimitedAsync = new LimitedAsync(!(signingFlags() & kSecCSSingleThreadedSigning));
 	}
 
 	CFDictionaryRef files2 = NULL;
@@ -624,9 +615,6 @@ void SecCodeSigner::Signer::signMachO(Universal *fat, const Requirement::Context
 	// Mach-O executable at the core - perform multi-architecture signing
 	RefPointer<DiskRep::Writer> writer = rep->writer();
 
-	if (state.mPreserveAFSC)
-		writer->setPreserveAFSC(state.mPreserveAFSC);
-
 	unique_ptr<ArchEditor> editor(state.mDetached
 		? static_cast<ArchEditor *>(new BlobEditor(*fat, *this))
 		: new MachOEditor(writer, *fat, this->digestAlgorithms(), rep->mainExecutablePath()));
@@ -732,9 +720,6 @@ void SecCodeSigner::Signer::signArchitectureAgnostic(const Requirement::Context 
 	// non-Mach-O executable - single-instance signing
 	RefPointer<DiskRep::Writer> writer = state.mDetached ?
 		(new DetachedBlobWriter(*this)) : rep->writer();
-
-	if (state.mPreserveAFSC)
-		writer->setPreserveAFSC(state.mPreserveAFSC);
 
 	CodeDirectorySet cdSet;
 
@@ -1237,9 +1222,6 @@ void SecCodeSigner::Signer::editMachO(Universal *fat) {
 	// Mach-O executable at the core - perform multi-architecture signature editing
 	RefPointer<DiskRep::Writer> writer = rep->writer();
 
-	if (state.mPreserveAFSC)
-		writer->setPreserveAFSC(state.mPreserveAFSC);
-	
 	unique_ptr<ArchEditor> editor(new MachOEditor(writer, *fat,
 												  this->digestAlgorithms(),
 												  rep->mainExecutablePath()));
@@ -1298,9 +1280,6 @@ void SecCodeSigner::Signer::editArchitectureAgnostic()
 	// non-Mach-O executable - single-instance signature editing
 	RefPointer<DiskRep::Writer> writer = rep->writer();
 
-	if (state.mPreserveAFSC)
-		writer->setPreserveAFSC(state.mPreserveAFSC);
-	
 	for (auto const &entry : *editComponents[editMainArch]) {
 		CodeDirectory::Slot slot = entry.first;
 		CFDataRef data = entry.second.get();

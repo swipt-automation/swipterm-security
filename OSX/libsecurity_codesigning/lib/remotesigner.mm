@@ -22,70 +22,82 @@
  */
 
 #import "remotesigner.h"
-#import "cfmunge.h"
+#import <security_utilities/cfmunge.h>
 
-#import <MessageSecurity/MessageSecurity.h>
 #import <Security/CMSEncoder.h>
-#import <Security/SecCmsBase.h>
+#import <Security/CMSPrivate.h>
+#import <Security/SecIdentityPriv.h>
+#import <Security/SecItem.h>
+#import <Security/SecKeyPriv.h>
 
-
-// A local interface to prevent compilation issues for interfaces not in
-// the SDK yet.
-@interface MSCMSSignerInfo (LocalBuild)
-- (nullable instancetype)initWithCertificate:(SecCertificateRef)certificate
-						  signatureAlgorithm:(MSOID * _Nullable)signatureAlgorithm
-					useIssuerAndSerialNumber:(BOOL)useIssuerAndSerialNumber
-									   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
-@end
 
 namespace Security {
 namespace CodeSigning {
 
-static SecCSDigestAlgorithm
-mapDigestAlgorithm(const MSOIDString msDigestAlgorithm)
+//
+// The private key of a remote signer, which signs digests with the handler.
+//
+struct RemoteKey {
+	SecCodeRemoteSignHandler handler;
+	CFRef<SecKeyRef> publicKey;
+	bool failed;
+};
+
+static OSStatus
+initRemoteKey(SecKeyRef key, const uint8_t *remoteKey, CFIndex, SecKeyEncoding)
 {
-	if ([msDigestAlgorithm isEqualToString:MSDigestAlgorithmSHA1]) {
-		return kSecCodeSignatureHashSHA1;
-	} else if ([msDigestAlgorithm isEqualToString:MSDigestAlgorithmSHA256]) {
-		return kSecCodeSignatureHashSHA256;
-	} else if ([msDigestAlgorithm isEqualToString:MSDigestAlgorithmSHA384]) {
-		return kSecCodeSignatureHashSHA384;
-	} else if ([msDigestAlgorithm isEqualToString:MSDigestAlgorithmSHA512]) {
-		return kSecCodeSignatureHashSHA512;
-	}
-	return kSecCodeSignatureNoHash;
+	key->key = (void *)remoteKey;
+	return errSecSuccess;
 }
 
-static NSDictionary *
-createHashAgilityV2Dictionary(NSDictionary *hashes)
+static size_t
+remoteKeyBlockSize(SecKeyRef key)
 {
-	// Converts the hash dictionary provided by the signing flow to one that uses
-	// the appropriate keys from digest algorithm OID strings...so just iterate
-	// the input dictionary and map the old keys to new keys.
-	NSMutableDictionary *output = [NSMutableDictionary dictionary];
-	for (NSNumber *key in hashes) {
-		MSOIDString newKey = nil;
-		switch (key.intValue) {
-			case SEC_OID_SHA1: 		newKey = MSDigestAlgorithmSHA1; 	break;
-			case SEC_OID_SHA256: 	newKey = MSDigestAlgorithmSHA256; 	break;
-			case SEC_OID_SHA384: 	newKey = MSDigestAlgorithmSHA384; 	break;
-			case SEC_OID_SHA512: 	newKey = MSDigestAlgorithmSHA512; 	break;
-			default:
-				secerror("Unexpected digest algorithm: %@", key);
-				return nil;
-		}
-		output[newKey] = hashes[key];
-	}
-	return output;
+	return SecKeyGetBlockSize(((RemoteKey *)key->key)->publicKey);
 }
 
-static NSData *
-createHashAgilityV1Data(CFArrayRef hashList)
+static CFDictionaryRef
+copyRemoteKeyAttributes(SecKeyRef key)
 {
-	CFTemp<CFDictionaryRef> v1HashDict("{cdhashes=%O}", hashList);
-	CFRef<CFDataRef> hashAgilityV1Attribute = makeCFData(v1HashDict.get());
-	return (__bridge NSData *)hashAgilityV1Attribute.get();
+	CFRef<CFDictionaryRef> attributes = SecKeyCopyAttributes(((RemoteKey *)key->key)->publicKey);
+	CFMutableDictionaryRef remoteAttributes = CFDictionaryCreateMutableCopy(NULL, 0, attributes);
+	CFDictionarySetValue(remoteAttributes, kSecAttrKeyClass, kSecAttrKeyClassPrivate);
+	return remoteAttributes;
 }
+
+static SecKeyRef
+copyRemotePublicKey(SecKeyRef key)
+{
+	return (SecKeyRef)CFRetain(((RemoteKey *)key->key)->publicKey);
+}
+
+static CFTypeRef
+copyRemoteKeyResult(SecKeyRef key, SecKeyOperationType operation, SecKeyAlgorithm algorithm, CFArrayRef,
+					SecKeyOperationMode mode, CFTypeRef digest, CFTypeRef, CFErrorRef *)
+{
+	if (operation != kSecKeyOperationTypeSign ||
+		!(CFEqual(algorithm, kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256) ||
+		  CFEqual(algorithm, kSecKeyAlgorithmECDSASignatureDigestX962SHA256))) {
+		return kCFNull;
+	}
+	if (mode == kSecKeyOperationModeCheckIfSupported) {
+		return kCFBooleanTrue;
+	}
+	RemoteKey *remoteKey = (RemoteKey *)key->key;
+	CFDataRef signature = remoteKey->handler((CFDataRef)digest, kSecCodeSignatureHashSHA256, algorithm);
+	remoteKey->failed = signature == NULL;
+	return signature;
+}
+
+static const SecKeyDescriptor remoteKeyDescriptor = {
+	.version = kSecKeyDescriptorVersion,
+	.name = "RemoteSigner",
+	.init = initRemoteKey,
+	.blockSize = remoteKeyBlockSize,
+	.copyDictionary = copyRemoteKeyAttributes,
+	.copyPublicKey = copyRemotePublicKey,
+	.copyOperationResult = copyRemoteKeyResult,
+};
 
 OSStatus
 doRemoteSigning(const CodeDirectory *cd,
@@ -96,11 +108,6 @@ doRemoteSigning(const CodeDirectory *cd,
 				SecCodeRemoteSignHandler signHandler,
 				CFDataRef *outputCMS)
 {
-	NSError *error = nil;
-	MSCMSSignedData *signedData = nil;
-	MSCMSSignerInfo *signerInfo = nil;
-	CFRef<SecCertificateRef> firstCert;
-
 	// Verify all inputs are valid.
 	if (cd == NULL || cd->length() == 0) {
 		secerror("Remote signing requires valid code directory.");
@@ -122,109 +129,41 @@ doRemoteSigning(const CodeDirectory *cd,
 		return errSecParam;
 	}
 
-	// Make a signer info with the identity above and using a SHA256 digest algorithm.
-	firstCert = (SecCertificateRef)CFArrayGetValueAtIndex(certificateChain, 0);
-	MSOID *signingAlgoOID = [MSOID OIDWithString:MSSignatureAlgorithmRSAPKCS1v5SHA256 error:&error];
-	if (!signingAlgoOID) {
-		secerror("Unable to create signing algorithm: %@", error);
-		return errSecMemoryError;
-	}
-
-	signerInfo = [MSCMSSignerInfo alloc];
-	SEL newInit = @selector(initWithCertificate:signatureAlgorithm:useIssuerAndSerialNumber:error:);
-	if ([signerInfo respondsToSelector:newInit]) {
-		signerInfo = [signerInfo initWithCertificate:firstCert
-								  signatureAlgorithm:signingAlgoOID
-							useIssuerAndSerialNumber:YES
-											   error:&error];
-	} else {
-		secerror("Unable to create signer due to old CMS interfaces");
-		return errSecBadReq;
-	}
-
-	if (!signerInfo || error) {
-		secerror("Unable to create signer info: %@, %@, %@", firstCert.get(), signingAlgoOID.OIDString, error);
+	SecCertificateRef leaf = (SecCertificateRef)CFArrayGetValueAtIndex(certificateChain, 0);
+	RemoteKey remoteKey = { signHandler, SecCertificateCopyKey(leaf), false };
+	if (!remoteKey.publicKey) {
 		return errSecCSCMSConstructionFailed;
 	}
+	CFRef<SecKeyRef> key = SecKeyCreate(NULL, &remoteKeyDescriptor, (const uint8_t *)&remoteKey, sizeof(remoteKey), kSecKeyEncodingRaw);
+	CFRef<SecIdentityRef> identity = SecIdentityCreate(NULL, leaf, key);
 
-	// Initialize the top level signed data with detached data.
-	NSData *codeDir = [NSData dataWithBytes:cd length:cd->length()];
-	signedData = [[MSCMSSignedData alloc] initWithDataContent:codeDir
-												   isDetached:YES
-													   signer:signerInfo
-									   additionalCertificates:(__bridge NSArray *)certificateChain
-														error:&error];
-	if (!signedData) {
-		secerror("Unable to create signed data: %@", error);
-		return errSecCSCMSConstructionFailed;
-	}
+	CFRef<CFMutableArrayRef> issuers = CFArrayCreateMutableCopy(NULL, 0, certificateChain);
+	CFArrayRemoveValueAtIndex(issuers, 0);
 
-	// Add signing time into attributes, if necessary.
+	CFRef<CMSEncoderRef> cms;
+	MacOSError::check(CMSEncoderCreate(&cms.aref()));
+	MacOSError::check(CMSEncoderSetCertificateChainMode(cms, kCMSCertificateSignerOnly));
+	MacOSError::check(CMSEncoderAddSupportingCerts(cms, issuers));
+	MacOSError::check(CMSEncoderAddSigners(cms, identity));
+	MacOSError::check(CMSEncoderSetSignerAlgorithm(cms, kCMSEncoderDigestAlgorithmSHA256));
+	MacOSError::check(CMSEncoderSetHasDetachedContent(cms, true));
+
 	if (signingTime != 0) {
-		NSDate *signingDate = [NSDate dateWithTimeIntervalSinceReferenceDate:signingTime];
-		MSCMSSigningTimeAttribute *signingTimeAttribute = [[MSCMSSigningTimeAttribute alloc] initWithSigningTime:signingDate];
-		[signerInfo addProtectedAttribute: signingTimeAttribute];
+		MacOSError::check(CMSEncoderAddSignedAttributes(cms, kCMSAttrSigningTime));
+		MacOSError::check(CMSEncoderSetSigningTime(cms, signingTime));
 	}
 
-	// Generate hash agility v1 attribute from the hash list.
-	NSData *hashAgilityV1Data = createHashAgilityV1Data(hashList);
-	MSCMSAppleHashAgilityAttribute *hashAgility = [[MSCMSAppleHashAgilityAttribute alloc] initWithHashAgilityValue:hashAgilityV1Data];
-	[signerInfo addProtectedAttribute: hashAgility];
+	MacOSError::check(CMSEncoderAddSignedAttributes(cms, kCMSAttrAppleCodesigningHashAgilityV2));
+	MacOSError::check(CMSEncoderSetAppleCodesigningHashAgilityV2(cms, hashDict));
 
-	// Pass in the hash dictionary to generate the hash agility v2 attribute.
-	NSDictionary *hashAgilityV2Dict = createHashAgilityV2Dictionary((__bridge NSDictionary *)hashDict);
-	MSCMSAppleHashAgilityV2Attribute *hashAgility2 = [[MSCMSAppleHashAgilityV2Attribute alloc] initWithHashAgilityValues:hashAgilityV2Dict];
-	[signerInfo addProtectedAttribute:hashAgility2];
+	CFTemp<CFDictionaryRef> v1HashDict("{cdhashes=%O}", hashList);
+	CFRef<CFDataRef> hashAgilityV1Attribute = makeCFData(v1HashDict.get());
+	MacOSError::check(CMSEncoderAddSignedAttributes(cms, kCMSAttrAppleCodesigningHashAgility));
+	MacOSError::check(CMSEncoderSetAppleCodesigningHashAgility(cms, hashAgilityV1Attribute));
 
-	// Top level object is a content info with pkcs7 signed data type, embedding the signed data above.
-	MSCMSContentInfo *topLevelInfo = [[MSCMSContentInfo alloc] initWithEmbeddedContent:signedData];
-
-	// Calculate the signer digest info.
-	NSData *signatureDigest = [signerInfo calculateSignerInfoDigest:&error];
-	if (!signatureDigest) {
-		secerror("Unable to create signature digest: %@, %@", signerInfo, error);
-		return errSecCSCMSConstructionFailed;
-	}
-
-	// Calculate the right digest algorithm type to pass to the caller.
-	MSAlgorithmIdentifier *digestAlgoID = nil;
-	digestAlgoID = [MSAlgorithmIdentifier digestAlgorithmWithSignatureAlgorithm:signerInfo.signatureAlgorithm
-																			  error:&error];
-	if (!digestAlgoID) {
-		secerror("Unable to create digest algorithm: %@, %@", signerInfo, error);
-		return errSecCSCMSConstructionFailed;
-	}
-
-	SecCSDigestAlgorithm digestAlgorithm = mapDigestAlgorithm(digestAlgoID.algorithm.OIDString);
-	if (digestAlgorithm == kSecCodeSignatureNoHash) {
-		secerror("Unable to map digest algorithm: %@", digestAlgoID.algorithm.OIDString);
-		return errSecCSUnsupportedDigestAlgorithm;
-	}
-
-	// Call remote block with message digest, and transfer the ownership to objc ARC object.
-	secinfo("remotesigner", "Passing out external digest: %d, %@", digestAlgorithm, signatureDigest);
-	CFRef<SecKeyAlgorithm> signatureAlgorithm = [signingAlgoOID secKeyAlgorithm];
-	NSData *externalSignature = (__bridge_transfer NSData *)signHandler((__bridge CFDataRef)signatureDigest, digestAlgorithm, signatureAlgorithm);
-	if (!externalSignature) {
-		secerror("External block did not provide a signature, failing.");
-		return errSecCSRemoteSignerFailed;
-	}
-	secinfo("remotesigner", "Got external signature blob: %@", externalSignature);
-
-	// Pass the external signature into the signer info so it can be encoded in the output.
-	[signerInfo setSignature:externalSignature];
-
-	// Encode the full CMS blob and pass it out.
-	NSData *fullCMSSignature = [topLevelInfo encodeMessageSecurityObject:&error];
-	if (!fullCMSSignature || error) {
-		secerror("Failed to encode signature: %@", error);
-		return errSecCSCMSConstructionFailed;
-	}
-
-	// Return the signature, bridging with a retain to meet the API that the caller must release it.
-	secinfo("remotesigner", "Encoded CMS signature: %@", fullCMSSignature);
-	*outputCMS = (__bridge_retained CFDataRef)fullCMSSignature;
-	return errSecSuccess;
+	MacOSError::check(CMSEncoderUpdateContent(cms, cd, cd->length()));
+	OSStatus status = CMSEncoderCopyEncodedContent(cms, outputCMS);
+	return remoteKey.failed ? errSecCSRemoteSignerFailed : status;
 }
 
 }

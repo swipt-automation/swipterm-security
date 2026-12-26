@@ -26,9 +26,9 @@
 //
 #include "csprocess.h"
 #include "cskernel.h"
-#include <securityd_client/ssclient.h>
-#include <System/sys/codesign.h>
-#include "LWCRHelper.h"
+#include <bsm/libbsm.h>
+#include <libproc.h>
+#include <sys/param.h>	// MAXPATHLEN
 
 namespace Security {
 namespace CodeSigning {
@@ -37,8 +37,8 @@ namespace CodeSigning {
 //
 // Construct a running process representation
 //
-ProcessCode::ProcessCode(pid_t pid, const audit_token_t* token, PidDiskRep *pidDiskRep /*= NULL */)
-	: SecCode(KernelCode::active()), mPid(pid), mPidBased(pidDiskRep)
+ProcessCode::ProcessCode(pid_t pid, const audit_token_t* token)
+	: SecCode(KernelCode::active()), mPid(pid)
 {
 	if (token)
 		mAudit = new audit_token_t(*token);
@@ -47,68 +47,22 @@ ProcessCode::ProcessCode(pid_t pid, const audit_token_t* token, PidDiskRep *pidD
 }
 
 
-int ProcessCode::csops(unsigned int ops, void *addr, size_t size)
+//
+// The path of the program that the process executes.
+// Pass the audit token if we have it, or just the pid if we don't.
+//
+std::string ProcessCode::executablePath() const
 {
-	// pass pid and audit token both if we have it, or just the pid if we don't
-	if (mAudit)
-		return ::csops_audittoken(mPid, ops, addr, size, mAudit);
-	else
-		return ::csops(mPid, ops, addr, size);
-}
-
-void ProcessCode::codeMatchesLightweightCodeRequirementData(CFDataRef lwcrData)
-{
-#if !TARGET_OS_SIMULATOR
-	if (mAudit) {
-		evaluateLightweightCodeRequirementInKernel(*mAudit, lwcrData);
-	} else {
-		MacOSError::throwMe(errSecParam);
-	}
-#else
-	MacOSError::throwMe(errSecCSUnimplemented)
-#endif
-
+	if (mAudit && audit_token_to_pid(*mAudit) != mPid)
+		MacOSError::throwMe(errSecCSNoSuchCode);
+	char path[2 * MAXPATHLEN];	// reasonable upper limit
+	int length = mAudit ? ::proc_pidpath_audittoken(mAudit, path, sizeof(path))
+		: ::proc_pidpath(mPid, path, sizeof(path));
+	if (length <= 0)
+		UnixError::throwMe();
+	return path;
 }
 
 
-/*
- *
- */
-        
-ProcessDynamicCode::ProcessDynamicCode(ProcessCode *guest)
-        : SecStaticCode(guest->pidBased()), mGuest(guest)
-{
-}
-
-CFDataRef ProcessDynamicCode::component(CodeDirectory::SpecialSlot slot, OSStatus fail /* = errSecCSSignatureFailed */)
-{
-        if (slot == cdInfoSlot && !mGuest->pidBased()->supportInfoPlist())
-                return NULL;
-        else if (slot == cdResourceDirSlot)
-                return NULL;
-        return SecStaticCode::component(slot, fail);
-}
-
-CFDictionaryRef ProcessDynamicCode::infoDictionary()
-{
-        if (mGuest->pidBased()->supportInfoPlist())
-                return SecStaticCode::infoDictionary();
-        if (!mEmptyInfoDict) {
-                mEmptyInfoDict.take(makeCFDictionary(0));
-        }
-        return mEmptyInfoDict;
-}
-
-void ProcessDynamicCode::validateComponent(CodeDirectory::SpecialSlot slot, OSStatus fail /* = errSecCSSignatureFailed */)
-{
-        if (slot == cdInfoSlot && !mGuest->pidBased()->supportInfoPlist())
-                return;
-        else if (slot == cdResourceDirSlot)
-                return;
-        SecStaticCode::validateComponent(slot, fail);
-}
-
-
-        
 } // CodeSigning
 } // Security

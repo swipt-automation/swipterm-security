@@ -29,8 +29,6 @@
 
 #include "Code.h"
 #include "StaticCode.h"
-#include "piddiskrep.h"
-#include <TargetConditionals.h>
 #include <security_utilities/utilities.h>
 
 namespace Security {
@@ -43,21 +41,17 @@ namespace CodeSigning {
 //
 class ProcessCode : public SecCode {
 public:
-	ProcessCode(pid_t pid, const audit_token_t* token, PidDiskRep *pidDiskRep = NULL);
+	ProcessCode(pid_t pid, const audit_token_t* token);
 	~ProcessCode() _NOEXCEPT { delete mAudit; }
 	
 	pid_t pid() const { return mPid; }
 	const audit_token_t* audit() const { return mAudit; }
 	
-	PidDiskRep *pidBased() const { return mPidBased; }
-	
-	int csops(unsigned int ops, void *addr, size_t size);
-	void codeMatchesLightweightCodeRequirementData(CFDataRef lwcrData);
+	std::string executablePath() const;
 
 private:
 	pid_t mPid;
 	audit_token_t* mAudit;
-	RefPointer<PidDiskRep> mPidBased;
 };
 
 
@@ -65,20 +59,6 @@ private:
 // We don't need a GenericCode variant of ProcessCode
 //
 typedef SecStaticCode ProcessStaticCode;
-        
-class ProcessDynamicCode : public SecStaticCode {
-public:
-	ProcessDynamicCode(ProcessCode *diskRep);
-
-        CFDataRef component(CodeDirectory::SpecialSlot slot, OSStatus fail = errSecCSSignatureFailed);
-        
-        CFDictionaryRef infoDictionary();
-        
-        void validateComponent(CodeDirectory::SpecialSlot slot, OSStatus fail = errSecCSSignatureFailed);
-private:
-        ProcessCode *mGuest;
-        CFRef<CFDictionaryRef> mEmptyInfoDict;
-};
 
 } // end namespace CodeSigning
 } // end namespace Security

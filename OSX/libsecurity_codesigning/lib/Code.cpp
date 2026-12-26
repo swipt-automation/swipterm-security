@@ -29,7 +29,7 @@
 #include "cskernel.h"
 #include <security_utilities/cfmunge.h>
 #include <security_utilities/debugging.h>
-#include "SecInternalReleasePriv.h"
+#include <Security/SecInternalReleasePriv.h>
 
 namespace Security {
 namespace CodeSigning {
@@ -240,12 +240,6 @@ void SecCode::checkValidity(SecCSFlags flags)
 		hostDisk->validateRequirements(kSecGuestRequirementType, myDisk);
 	}
 }
-
-void SecCode::guestMatchesLightweightCodeRequirement(SecCode *guest, const Requirement* lwcr)
-{
-	MacOSError::throwMe(errSecCSNoSuchCode);
-}
-
 
 //
 // By default, we track no validity for guests (we don't have any)

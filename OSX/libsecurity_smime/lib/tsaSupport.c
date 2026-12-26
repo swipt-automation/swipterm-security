@@ -419,9 +419,10 @@ void displayTSTInfo(SecAsn1TSATSTInfo* tstInfo)
 #endif
 }
 
-#pragma mark----- TimeStamp Response using XPC -----
+#pragma mark----- TimeStamp Response using HTTP -----
 
-#include <xpc/xpc.h>
+#include <curl/curl.h>
+#include <dlfcn.h>
 
 static OSStatus checkForNonDERResponse(const unsigned char* resp, size_t respLen)
 {
@@ -486,134 +487,69 @@ xit:
     return status;
 }
 
-static OSStatus sendTSARequestWithXPC(const unsigned char* tsaReq,
-                                      size_t tsaReqLength,
-                                      const unsigned char* tsaURL,
-                                      unsigned char** tsaResp,
-                                      size_t* tsaRespLength)
+static size_t appendTSAResponse(char* bytes, size_t size, size_t count, void* response)
 {
-    __block OSStatus result = noErr;
-    int64_t timeoutInSeconds = 15;
-    extern xpc_object_t xpc_create_with_format(const char* format, ...);
+    CFDataAppendBytes(response, (const UInt8*)bytes, (CFIndex)(size * count));
+    return size * count;
+}
 
-    dispatch_queue_t xpc_queue =
-        dispatch_queue_create("com.apple.security.XPCTimeStampingService", DISPATCH_QUEUE_SERIAL);
-    __block dispatch_semaphore_t waitSemaphore = dispatch_semaphore_create(0);
-    dispatch_time_t finishTime = dispatch_time(DISPATCH_TIME_NOW, timeoutInSeconds * (int64_t)NSEC_PER_SEC);
+static OSStatus sendTSARequestWithHTTP(const unsigned char* tsaReq,
+                                       size_t tsaReqLength,
+                                       const unsigned char* tsaURL,
+                                       unsigned char** tsaResp,
+                                       size_t* tsaRespLength)
+{
+    OSStatus result = errSecTimestampServiceNotAvailable;
+    CFMutableDataRef response = NULL;
+    CURL* handle = NULL;
+    struct curl_slist* headers = NULL;
+    CURLcode code;
+    long status = 0;
 
-    xpc_connection_t con =
-        xpc_connection_create("com.apple.security.XPCTimeStampingService", xpc_queue);
+    // Few users of this library need timestamps, so it does not link curl.
+    void* curl = dlopen("/usr/lib/libcurl.4.dylib", RTLD_LAZY | RTLD_LOCAL);
+    require_quiet(curl, xit);
+#define CURL_FUNCTION(name) typeof(&name) name##_p = (typeof(&name))dlsym(curl, #name)
+    CURL_FUNCTION(curl_easy_init);
+    CURL_FUNCTION(curl_easy_setopt);
+    CURL_FUNCTION(curl_easy_perform);
+    CURL_FUNCTION(curl_easy_getinfo);
+    CURL_FUNCTION(curl_easy_cleanup);
+    CURL_FUNCTION(curl_slist_append);
+    CURL_FUNCTION(curl_slist_free_all);
+#undef CURL_FUNCTION
 
-    xpc_connection_set_event_handler(con, ^(xpc_object_t event) {
-        xpc_type_t xtype = xpc_get_type(event);
-        if (XPC_TYPE_ERROR == xtype) {
-            tsaDebug("default: connection error: %s\n",
-                     xpc_dictionary_get_string(event, XPC_ERROR_KEY_DESCRIPTION));
-        } else {
-            tsaDebug("default: unexpected connection event %p\n", event);
-        }
-    });
-
-    xpc_connection_resume(con);
-
-    xpc_object_t tsaReqData = xpc_data_create(tsaReq, tsaReqLength);
-    const char* urlstr = (tsaURL ? (const char*)tsaURL : "");
-    xpc_object_t url_as_xpc_string = xpc_string_create(urlstr);
-
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_string(message, "operation", "TimeStampRequest");
-    xpc_dictionary_set_value(message, "ServerURL", url_as_xpc_string);
-    xpc_dictionary_set_value(message, "TimeStampRequest", tsaReqData);
-
-    xpc_connection_send_message_with_reply(con, message, xpc_queue, ^(xpc_object_t reply) {
-        tsaDebug("xpc_connection_send_message_with_reply handler called back\n");
-        dispatch_retain_safe(waitSemaphore);
-
-        xpc_type_t xtype = xpc_get_type(reply);
-        if (XPC_TYPE_ERROR == xtype) {
-            tsaDebug("message error: %s\n", xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION));
-        } else if (XPC_TYPE_CONNECTION == xtype) {
-            tsaDebug("received connection\n");
-        } else if (XPC_TYPE_DICTIONARY == xtype) {
-#ifndef NDEBUG
-            /*
-         // This is useful for debugging.
-        char *debug = xpc_copy_description(reply);
-        tsaDebug("DEBUG %s\n", debug);
-        free(debug);
-         */
-#endif
-            xpc_object_t xpcTimeStampReply = xpc_dictionary_get_value(reply, "TimeStampReply");
-            size_t xpcTSRLength = 0;
-            if (xpcTimeStampReply) {
-                xpcTSRLength = xpc_data_get_length(xpcTimeStampReply);
-            }
-            tsaDebug("xpcTSRLength: %ld bytes of response\n", xpcTSRLength);
-
-            xpc_object_t xpcTimeStampError = xpc_dictionary_get_value(reply, "TimeStampError");
-            xpc_object_t xpcTimeStampStatus = xpc_dictionary_get_value(reply, "TimeStampStatus");
-
-            if (xpcTimeStampError || xpcTimeStampStatus) {
-#ifndef NDEBUG
-                if (xpcTimeStampError) {
-                    size_t len = xpc_string_get_length(xpcTimeStampError);
-                    char* buf = (char*)malloc(len);
-                    strlcpy(buf, xpc_string_get_string_ptr(xpcTimeStampError), len + 1);
-                    tsaDebug("xpcTimeStampError: %s\n", buf);
-                    if (buf)
-                        free(buf);
-                }
-#endif
-                if (xpcTimeStampStatus) {
-                    result = (OSStatus)xpc_int64_get_value(xpcTimeStampStatus);
-                    tsaDebug("xpcTimeStampStatus: %d\n", (int)result);
-                }
-            }
-
-            result = remapHTTPErrorCodes(result);
-
-            if ((result == noErr) && tsaResp && tsaRespLength) {
-                *tsaRespLength = xpcTSRLength;
-                *tsaResp = (unsigned char*)malloc(xpcTSRLength);
-
-                size_t bytesCopied = 0;
-                if (xpcTimeStampReply) {
-                    bytesCopied = xpc_data_get_bytes(xpcTimeStampReply, *tsaResp, 0, xpcTSRLength);
-                }
-                if (bytesCopied != xpcTSRLength) {
-                    tsaDebug("length mismatch: copied: %ld, xpc: %ld\n", bytesCopied, xpcTSRLength);
-                } else if ((result = checkForNonDERResponse(*tsaResp, bytesCopied))) {
-                    tsaDebug("received non-DER response from timestamp server\n");
-                } else {
-                    result = noErr;
-                    tsaDebug("copied: %ld bytes of response\n", bytesCopied);
-                }
-            }
-            tsaDebug("releasing connection\n");
-            xpc_release(con);
-        } else {
-            tsaDebug("unexpected message reply type %p\n", xtype);
-        }
-        if (waitSemaphore) {
-            dispatch_semaphore_signal(waitSemaphore);
-        }
-        dispatch_release_null(waitSemaphore);
-    });
-    {
-        tsaDebug("waiting up to %lld seconds for response from XPC\n", timeoutInSeconds);
+    handle = curl_easy_init_p();
+    require_quiet(handle, xit);
+    response = CFDataCreateMutable(kCFAllocatorDefault, 0);
+    headers = curl_slist_append_p(NULL, "Content-Type: application/timestamp-query");
+    curl_easy_setopt_p(handle, CURLOPT_URL, (const char*)tsaURL);
+    curl_easy_setopt_p(handle, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt_p(handle, CURLOPT_POSTFIELDS, (const char*)tsaReq);
+    curl_easy_setopt_p(handle, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)tsaReqLength);
+    curl_easy_setopt_p(handle, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt_p(handle, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt_p(handle, CURLOPT_WRITEFUNCTION, appendTSAResponse);
+    curl_easy_setopt_p(handle, CURLOPT_WRITEDATA, response);
+    code = curl_easy_perform_p(handle);
+    if (code == CURLE_OK) {
+        curl_easy_getinfo_p(handle, CURLINFO_RESPONSE_CODE, &status);
+        result = remapHTTPErrorCodes((OSStatus)status);
+    } else {
+        tsaDebug("curl error: %d\n", code);
     }
-    if (waitSemaphore) {
-        dispatch_semaphore_wait(waitSemaphore, finishTime);
-    }
+    curl_slist_free_all_p(headers);
+    curl_easy_cleanup_p(handle);
+    require_noerr_quiet(result, xit);
 
-    dispatch_release_null(waitSemaphore);
-    xpc_release(tsaReqData);
-    xpc_release(message);
+    size_t length = (size_t)CFDataGetLength(response);
+    require_noerr_quiet(result = checkForNonDERResponse(CFDataGetBytePtr(response), length), xit);
+    *tsaResp = (unsigned char*)malloc(length);
+    memcpy(*tsaResp, CFDataGetBytePtr(response), length);
+    *tsaRespLength = length;
 
-    {
-        tsaDebug("sendTSARequestWithXPC exit\n");
-    }
-
+xit:
+    CFReleaseNull(response);
     return result;
 }
 
@@ -631,54 +567,10 @@ extern const SecAsn1Template kSecAsn1TSATimeStampRespTemplateDER;
 CFMutableDictionaryRef SecCmsTSAGetDefaultContext(CFErrorRef* error)
 {
     // Caller responsible for retain/release
-    // <rdar://problem/11077440> Update SecCmsTSAGetDefaultContext with actual URL for Apple Timestamp server
-    //      URL will be in TimeStampingPrefs.plist
-
-    CFBundleRef secFWbundle = NULL;
-    CFURLRef resourceURL = NULL;
-    CFDataRef resourceData = NULL;
-    CFPropertyListRef prefs = NULL;
-    CFMutableDictionaryRef contextDict = NULL;
-    SInt32 errorCode = 0;
-    CFOptionFlags options = 0;
-    CFPropertyListFormat format = 0;
-    OSStatus status = noErr;
-
-    require_action(secFWbundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.security")),
-                   xit,
-                   status = errSecInternalError);
-    CFRetain(secFWbundle);
-
-    require_action(resourceURL = CFBundleCopyResourceURL(
-                       secFWbundle, CFSTR("TimeStampingPrefs"), CFSTR("plist"), NULL),
-                   xit,
-                   status = errSecInvalidPrefsDomain);
-
-    require(CFURLCreateDataAndPropertiesFromResource(
-                kCFAllocatorDefault, resourceURL, &resourceData, NULL, NULL, &errorCode),
-            xit);
-    require_action(resourceData, xit, status = errSecDataNotAvailable);
-
-    prefs = CFPropertyListCreateWithData(kCFAllocatorDefault, resourceData, options, &format, error);
-    require_action(prefs && (CFGetTypeID(prefs) == CFDictionaryGetTypeID()), xit, status = errSecInvalidPrefsDomain);
-
-    contextDict = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, prefs);
-
-    if (error) {
-        *error = NULL;
-    }
-xit:
-    if (errorCode) {
-        status = errorCode;
-    }
-    if (error && status) {
-        *error = CFErrorCreate(kCFAllocatorDefault, kCFErrorDomainOSStatus, status, NULL);
-    }
-    CFReleaseNull(secFWbundle);
-    CFReleaseNull(resourceURL);
-    CFReleaseNull(resourceData);
-    CFReleaseNull(prefs);
-
+    CFMutableDictionaryRef contextDict = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(contextDict, kTSAContextKeyURL, CFSTR("http://timestamp.apple.com/ts01"));
+    CFDictionarySetValue(contextDict, kTSAContextKeyNoCerts, kCFBooleanFalse);
     return contextDict;
 }
 
@@ -834,12 +726,12 @@ OSStatus SecCmsTSADefaultCallback(CFTypeRef context, void* messageImprintV, uint
 
     unsigned char* tsaResp = NULL;
     size_t tsaRespLength = 0;
-    tsaDebug("calling sendTSARequestWithXPC with %ld bytes of request\n", tsaReqLength);
+    tsaDebug("calling sendTSARequestWithHTTP with %ld bytes of request\n", tsaReqLength);
 
-    require_noerr(result = sendTSARequestWithXPC(tsaReq, tsaReqLength, tsaURL, &tsaResp, &tsaRespLength),
+    require_noerr(result = sendTSARequestWithHTTP(tsaReq, tsaReqLength, tsaURL, &tsaResp, &tsaRespLength),
                   xit);
 
-    tsaDebug("sendTSARequestWithXPC copied: %ld bytes of response\n", tsaRespLength);
+    tsaDebug("sendTSARequestWithHTTP copied: %ld bytes of response\n", tsaRespLength);
 
     signedDERBlob->Data = tsaResp;
     signedDERBlob->Length = tsaRespLength;

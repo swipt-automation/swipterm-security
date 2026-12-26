@@ -28,7 +28,6 @@
 #include "SecCodeHost.h"
 #include <security_utilities/cfutilities.h>
 #include <security_utilities/globalizer.h>
-#include <securityd_client/ssclient.h>
 
 using namespace CodeSigning;
 

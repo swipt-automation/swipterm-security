@@ -321,9 +321,6 @@ std::string DiskRep::explicitIdentifier()
 	return "";
 }
 
-void DiskRep::registerStapledTicket()
-{ /* do nothing */ }
-
 CFDataRef DiskRep::copyStapledTicket()
 {
 	return NULL;

@@ -84,7 +84,6 @@ public:
 	virtual void flush();									// flush caches (refetch as needed)
     virtual CFDictionaryRef copyDiskRepInformation();		// information from diskrep
 
-	virtual void registerStapledTicket();
 	virtual CFDataRef copyStapledTicket();
 
 	// default values for signing operations
@@ -214,30 +213,9 @@ public:
 	void codeDirectory(const CodeDirectory *cd, CodeDirectory::SpecialSlot slot)
 		{ component(slot, CFTempData(cd->data(), cd->length())); }
 
-	bool getPreserveAFSC() {
-#if TARGET_OS_OSX
-		return mPreserveAFSC;
-#else
-		// AFSC is only valid on macOS targets.
-		return false;
-#endif
-	}
-
-	void setPreserveAFSC(bool flag) {
-#if TARGET_OS_OSX
-		mPreserveAFSC = flag;
-#else
-		// AFSC is only valid on macOS targets.
-		MacOSError::throwMe(errSecUnimplemented);
-#endif
-	}
-
 private:
 	Architecture mArch;
 	uint32_t mAttributes;
-#if TARGET_OS_OSX
-	bool mPreserveAFSC = false; // preserve AFSC compression
-#endif
 };
 
 //

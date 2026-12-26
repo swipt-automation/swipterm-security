@@ -21,7 +21,6 @@
  * @APPLE_LICENSE_HEADER_END@
  */
 #include "encdiskimagerep.h"
-#include "notarization.h"
 #include "sigblob.h"
 #include "CodeSigner.h"
 
@@ -450,12 +449,6 @@ void EncDiskImageRep::Writer::remove()
 		auto entries = rep->mAuthTable.getEntries();
 		entries.erase(entries.begin() + signaturePosition);
 	}
-}
-
-void EncDiskImageRep::registerStapledTicket()
-{
-	CFRef<CFDataRef> data = copyStapledTicket();
-	registerStapledTicketWithSystem(data);
 }
 
 CFDataRef EncDiskImageRep::copyStapledTicket()

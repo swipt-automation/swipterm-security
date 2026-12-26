@@ -35,11 +35,9 @@
 #include "csprocess.h"
 #include "kerneldiskrep.h"
 #include "machorep.h"
-#include <libproc.h>
-#include <sys/codesign.h>
 #include <bsm/libbsm.h>
+#include <kern/cs_blobs.h>
 #include <security_utilities/cfmunge.h>
-#include <sys/param.h>	// MAXPATHLEN
 
 namespace Security {
 namespace CodeSigning {
@@ -72,7 +70,7 @@ KernelStaticCode::KernelStaticCode()
 // We support either pid or audit token (which contains the pid). If we get both,
 // we record them both and let the kernel sort them out.
 // Note that we don't actually validate the pid here; if it's invalid, we'll notice
-// when we try to ask the kernel about it later.
+// when we look for its executable later.
 //
 SecCode *KernelCode::locateGuest(CFDictionaryRef attributes)
 {
@@ -85,8 +83,6 @@ SecCode *KernelCode::locateGuest(CFDictionaryRef attributes)
 		MacOSError::throwMe(errSecCSUnsupportedGuestAttributes);
 
 	// Extract information from pid and audit token as presented. We need at least one.
-	// If both are specified, we pass them both to the kernel, which will fail if they
-	// don't agree.
 	if (auditData && CFDataGetLength(auditData) != sizeof(audit_token_t))
 		MacOSError::throwMe(errSecCSInvalidAttributeValues);
 	pid_t pid = 0;
@@ -98,19 +94,7 @@ SecCode *KernelCode::locateGuest(CFDictionaryRef attributes)
 	if (audit && pid == 0)
 		pid = audit_token_to_pid(*audit);
 
-	// handle requests for server-based validation
-	RefPointer<PidDiskRep> diskRep = NULL;
-	if (CFDictionaryGetValue(attributes, kSecGuestAttributeDynamicCode) != NULL) {
-			CFDataRef infoPlist = (CFDataRef)CFDictionaryGetValue(attributes, kSecGuestAttributeDynamicCodeInfoPlist);
-			if (infoPlist && CFGetTypeID(infoPlist) != CFDataGetTypeID())
-					MacOSError::throwMe(errSecCSInvalidAttributeValues);
-
-			try {
-				diskRep = new PidDiskRep(pid, audit, infoPlist);
-			} catch (...) { }
-	}
-	
-	return (new ProcessCode(pid, audit, diskRep))->retain();
+	return (new ProcessCode(pid, audit))->retain();
 #else
     MacOSError::throwMe(errSecCSUnimplemented);
 #endif
@@ -118,103 +102,49 @@ SecCode *KernelCode::locateGuest(CFDictionaryRef attributes)
 
 
 //
-// We map guests to disk by calling a kernel service.
-// It is here that we verify that our user-space concept of the code identity
-// matches the kernel's idea (to defeat just-in-time switching attacks).
+// We map guests to disk by the path of their executable. What the kernel knows of a process
+// is the signature of the runner that loaded the guest, so there is no dynamic identity.
 //
 SecStaticCode *KernelCode::identifyGuest(SecCode *iguest, CFDataRef *cdhash)
 {
 	if (ProcessCode *guest = dynamic_cast<ProcessCode *>(iguest)) {
-                
-                if (guest->pidBased()) {
-                       
-                        SecPointer<SecStaticCode> code = new ProcessDynamicCode(guest);
-						guest->pidBased()->setCredentials(code->codeDirectory());
-
-                        SHA1::Digest kernelHash;
-                        MacOSError::check(guest->csops(CS_OPS_CDHASH, kernelHash, sizeof(kernelHash)));
-                        *cdhash = makeCFData(kernelHash, sizeof(kernelHash));
-
-                        return code.yield();
-                }
-                
-		char path[2 * MAXPATHLEN];	// reasonable upper limit
-		if (::proc_pidpath(guest->pid(), path, sizeof(path))) {
-			off_t offset;
-			csops(guest, CS_OPS_PIDOFFSET, &offset, sizeof(offset));
-			SecPointer<SecStaticCode> code = new ProcessStaticCode(DiskRep::bestGuess(path, (size_t)offset));
-			CODESIGN_GUEST_IDENTIFY_PROCESS(guest, guest->pid(), code);
-			if (cdhash) {
-				SHA1::Digest kernelHash;
-				if (guest->csops(CS_OPS_CDHASH, kernelHash, sizeof(kernelHash)) == -1)
-					switch (errno) {
-					case EBADEXEC:		// means "no CodeDirectory hash for this program"
-						*cdhash = NULL;
-						break;
-					case ESRCH:
-						MacOSError::throwMe(errSecCSNoSuchCode);
-					default:
-						UnixError::throwMe();
-					}
-				else	// succeeded
-					*cdhash = makeCFData(kernelHash, sizeof(kernelHash));
-				CODESIGN_GUEST_CDHASH_PROCESS(guest, kernelHash, sizeof(kernelHash));
-			}
-			return code.yield();
-		} else
-			UnixError::throwMe();
+		SecPointer<SecStaticCode> code = new ProcessStaticCode(DiskRep::bestGuess(guest->executablePath()));
+		CODESIGN_GUEST_IDENTIFY_PROCESS(guest, guest->pid(), code);
+		return code.yield();
 	}
 	MacOSError::throwMe(errSecCSNoSuchCode);
 }
 
 
 //
-// We obtain the guest's status by asking the kernel
+// The guest has the status that the kernel gives to a process when it executes such code.
 //
 SecCodeStatus KernelCode::getGuestStatus(SecCode *iguest)
 {
 	if (ProcessCode *guest = dynamic_cast<ProcessCode *>(iguest)) {
-		uint32_t pFlags;
-		csops(guest, CS_OPS_STATUS, &pFlags, sizeof(pFlags));
-		secinfo("kcode", "guest %p(%d) kernel status 0x%x", guest, guest->pid(), pFlags);
-		return pFlags;
-	} else
-		MacOSError::throwMe(errSecCSNoSuchCode);
-}
-
-void KernelCode::guestMatchesLightweightCodeRequirement(SecCode *iguest, const Requirement* lwcr)
-{
-	if (ProcessCode *guest = dynamic_cast<ProcessCode *>(iguest)) {
-		CFRef<CFDataRef> lwcrData = lwcr->createlwcrFormData();
-		guest->codeMatchesLightweightCodeRequirementData(lwcrData);
+		try {
+			guest->executablePath();
+		} catch (const UnixError &) {
+			MacOSError::throwMe(errSecCSNoSuchCode);	// the process is gone
+		}
+		SecStaticCode *code = guest->staticCode();
+		if (!code->isSigned())
+			return 0;
+		return CS_VALID | CS_SIGNED | (code->codeDirectory(false)->flags & CS_ALLOWED_MACHO);
 	} else
 		MacOSError::throwMe(errSecCSNoSuchCode);
 }
 
 
 //
-// We tell the kernel to make status changes
+// The flags of the process belong to the runner
 //
 void KernelCode::changeGuestStatus(SecCode *iguest, SecCodeStatusOperation operation, CFDictionaryRef arguments)
 {
-	if (ProcessCode *guest = dynamic_cast<ProcessCode *>(iguest))
-		switch (operation) {
-		case kSecCodeOperationNull:
-			break;
-		case kSecCodeOperationInvalidate:
-			csops(guest, CS_OPS_MARKINVALID);
-			break;
-		case kSecCodeOperationSetHard:
-			csops(guest, CS_OPS_MARKHARD);
-			break;
-		case kSecCodeOperationSetKill:
-			csops(guest, CS_OPS_MARKKILL);
-			break;
-		default:
-			MacOSError::throwMe(errSecCSUnimplemented);
-		}
-	else
+	if (dynamic_cast<ProcessCode *>(iguest) == NULL)
 		MacOSError::throwMe(errSecCSNoSuchCode);
+	if (operation != kSecCodeOperationNull)
+		MacOSError::throwMe(errSecCSUnimplemented);
 }
 
 
@@ -226,22 +156,6 @@ void KernelCode::identify()
 {
 	mStaticCode.take(globals().staticCode->retain());
 	// the kernel isn't currently signed, so we don't get a cdHash for it
-}
-
-
-//
-// Interface to kernel csops() system call.
-//
-void KernelCode::csops(ProcessCode *proc, unsigned int op, void *addr, size_t length)
-{
-	if (proc->csops(op, addr, length) == -1) {
-		switch (errno) {
-		case ESRCH:
-			MacOSError::throwMe(errSecCSNoSuchCode);
-		default:
-			UnixError::throwMe();
-		}
-	}
 }
 
 

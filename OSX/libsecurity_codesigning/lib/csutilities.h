@@ -30,6 +30,10 @@
 #ifndef _H_CSUTILITIES
 #define _H_CSUTILITIES
 
+// Encode a major.minor.patch version triplet into the uint32_t format
+// used by LC_BUILD_VERSION's minos / sdk fields.
+#define MACHO_VERSION(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
+
 #include <Security/Security.h>
 #include <Security/CSCommon.h>
 #include <Security/SecAsn1Types.h>
@@ -230,9 +234,6 @@ private:
 
 // Check if the path is on the root filesystem, protected by the OS.
 bool isOnRootFilesystem(const char *path);
-
-// Check if the path is on an auth apfs volume.
-bool isOnAuthAPFSVolume(const char* path);
 
 // Check if a path exists.
 bool pathExists(const char *path);
